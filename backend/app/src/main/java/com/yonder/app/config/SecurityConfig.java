@@ -82,7 +82,12 @@ public class SecurityConfig {
                         .authenticationEntryPoint(apiSecurityErrorHandler)
                         .accessDeniedHandler(apiSecurityErrorHandler))
                 .authorizeHttpRequests(authorize -> authorize
-                        .requestMatchers("/api/auth/csrf", "/api/auth/register", "/api/auth/login").permitAll()
+                        .requestMatchers(
+                                "/api/auth/csrf",
+                                "/api/auth/register",
+                                "/api/auth/login",
+                                "/api/auth/password-reset/request",
+                                "/api/auth/password-reset/confirm").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/shared/**").permitAll()
                         .anyRequest().authenticated())
                 .logout(logout -> logout.disable())

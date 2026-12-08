@@ -27,9 +27,12 @@ import org.springframework.web.multipart.MultipartFile;
 
 import com.yonder.app.auth.dto.LoginRequest;
 import com.yonder.app.auth.dto.PasswordRequest;
+import com.yonder.app.auth.dto.PasswordResetConfirmRequest;
+import com.yonder.app.auth.dto.PasswordResetRequest;
 import com.yonder.app.auth.dto.ProfileRequest;
 import com.yonder.app.auth.dto.RegisterRequest;
 import com.yonder.app.auth.dto.UserDto;
+import com.yonder.app.auth.service.PasswordResetService;
 import com.yonder.app.auth.service.UserService;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -40,17 +43,23 @@ import jakarta.validation.Valid;
 @RequestMapping("/api")
 @Validated
 public class AuthController {
+    private static final String RESET_REQUEST_MESSAGE =
+            "If an account exists for that email, a password reset link has been sent.";
+
     private final UserService users;
+    private final PasswordResetService passwordResets;
     private final AuthenticationManager authenticationManager;
     private final SecurityContextRepository contextRepository;
     private final SessionAuthenticationStrategy sessionAuthenticationStrategy;
 
     public AuthController(
             UserService users,
+            PasswordResetService passwordResets,
             AuthenticationManager authenticationManager,
             SecurityContextRepository contextRepository,
             SessionAuthenticationStrategy sessionAuthenticationStrategy) {
         this.users = users;
+        this.passwordResets = passwordResets;
         this.authenticationManager = authenticationManager;
         this.contextRepository = contextRepository;
         this.sessionAuthenticationStrategy = sessionAuthenticationStrategy;
@@ -64,6 +73,18 @@ public class AuthController {
     @PostMapping("/auth/register")
     UserDto register(@Valid @RequestBody RegisterRequest request) {
         return users.register(request);
+    }
+
+    @PostMapping("/auth/password-reset/request")
+    ResponseEntity<Map<String, String>> requestPasswordReset(@Valid @RequestBody PasswordResetRequest request) {
+        passwordResets.requestReset(request.email());
+        return ResponseEntity.accepted().body(Map.of("message", RESET_REQUEST_MESSAGE));
+    }
+
+    @PostMapping("/auth/password-reset/confirm")
+    Map<String, String> confirmPasswordReset(@Valid @RequestBody PasswordResetConfirmRequest request) {
+        passwordResets.confirmReset(request.token(), request.newPassword());
+        return Map.of("message", "Password updated. You can now sign in.");
     }
 
     @PostMapping("/auth/login")

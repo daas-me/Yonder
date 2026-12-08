@@ -107,6 +107,13 @@ export const api = {
     request<User>('/auth/register', { method: 'POST', body: JSON.stringify({ name, email, password }) }),
   login: (email: string, password: string) =>
     request<User>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  requestPasswordReset: (email: string) =>
+    request<{ message: string }>('/auth/password-reset/request', { method: 'POST', body: JSON.stringify({ email }) }),
+  confirmPasswordReset: (token: string, newPassword: string) =>
+    request<{ message: string }>('/auth/password-reset/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ token, newPassword }),
+    }),
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
   currentUser: () => request<User>('/auth/me'),
   updateProfile: (profile: Pick<User, 'name' | 'email' | 'homeCity'>) =>

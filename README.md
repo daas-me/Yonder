@@ -32,6 +32,8 @@ The implemented React client uses React (not Vue) and talks to the API at `/api`
 
    The API runs on port `8080`; Flyway creates and evolves the app's tables in a dedicated `yonder` PostgreSQL schema on startup, separate from Supabase's `public` schema. Replace the connection placeholders with the values from Supabase; keep the database password in an environment variable or secret manager and never commit it. The Places key is required for Google-backed Discover listings. Set `FRONTEND_ORIGIN`, `SESSION_COOKIE_SECURE`, and `SESSION_COOKIE_SAME_SITE` when using different local or deployed values. Do not use development cookie settings in production.
 
+   Login recovery uses Resend. Configure `RESEND_API_KEY`, `RESEND_TEMPLATE_ID`, and `RESEND_FROM` in the backend environment; the reset link defaults to `${FRONTEND_ORIGIN}/reset-password` and can be overridden with `PASSWORD_RESET_URL`. Resend's `onboarding@resend.dev` test sender can only deliver to permitted test recipients. Verify a domain you control and use a domain-restricted sending key before enabling password recovery for other users.
+
    To create a fictional demo account and Baguio sample trip, start the backend with the development profile:
 
    ```powershell

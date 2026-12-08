@@ -1,46 +1,69 @@
 import { useEffect, useState } from 'react'
-import { ApiError } from '../../services'
+import { api, ApiError } from '../../services'
 import { Field, Logo, PasswordInput } from '../../shared'
 
 /* ---------------- Auth ---------------- */
-type AuthMode = 'landing' | 'login' | 'register'
+type AuthMode = 'landing' | 'login' | 'register' | 'forgot-password' | 'reset-password'
 
-export default function AuthPage({ onLogin, onRegister, initialMode = 'landing', onModeChange }: { onLogin: (email: string, password: string) => Promise<void>; onRegister: (name: string, email: string, password: string) => Promise<void>; initialMode?: AuthMode; onModeChange?: (mode: 'login' | 'register') => void }) {
+export default function AuthPage({ onLogin, onRegister, initialMode = 'landing', resetToken, onModeChange, onPasswordResetComplete }: { onLogin: (email: string, password: string) => Promise<void>; onRegister: (name: string, email: string, password: string) => Promise<void>; initialMode?: AuthMode; resetToken?: string; onModeChange?: (mode: 'login' | 'register') => void; onPasswordResetComplete?: () => void }) {
   const [mode, setMode] = useState<AuthMode>(initialMode)
   const [f, setF] = useState({ name: '', email: '', password: '', confirm: '' })
   const [err, setErr] = useState<Record<string, string>>({})
+  const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value })
   useEffect(() => {
     setMode(initialMode)
     setF({ name: '', email: '', password: '', confirm: '' })
     setErr({})
-  }, [initialMode])
+    setSuccess('')
+    if (initialMode === 'reset-password' && !resetToken) {
+      setErr({ form: 'This password reset link is invalid or expired. Request a new one.' })
+    }
+  }, [initialMode, resetToken])
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     const er: Record<string, string> = {}
     const email = f.email.trim().toLowerCase()
-    if (!/^\S+@\S+\.\S+$/.test(email)) er.email = 'Enter a valid email address.'
+    if (mode !== 'reset-password' && !/^\S+@\S+\.\S+$/.test(email)) er.email = 'Enter a valid email address.'
     if (mode === 'register') {
       if (!f.name.trim()) er.name = 'Your name is required.'
       if (f.password.length < 8 || !/[a-z]/.test(f.password) || !/[A-Z]/.test(f.password) || !/\d/.test(f.password) || !/[^A-Za-z0-9]/.test(f.password)) {
         er.password = 'Use at least 8 characters, including an uppercase letter, a lowercase letter, a number, and a special character.'
       }
       if (f.password !== f.confirm) er.confirm = 'Passwords do not match.'
-    } else if (f.password.length < 6) er.password = 'Password must be at least 6 characters.'
+    } else if (mode === 'reset-password') {
+      if (f.password.length < 8 || !/[a-z]/.test(f.password) || !/[A-Z]/.test(f.password) || !/\d/.test(f.password) || !/[^A-Za-z0-9]/.test(f.password)) {
+        er.password = 'Use at least 8 characters, including an uppercase letter, a lowercase letter, a number, and a special character.'
+      }
+      if (f.password !== f.confirm) er.confirm = 'Passwords do not match.'
+      if (!resetToken) er.form = 'This password reset link is invalid or expired. Request a new one.'
+    } else if ((mode === 'login' || mode === 'landing') && f.password.length < 6) er.password = 'Password must be at least 6 characters.'
     setErr(er)
     if (Object.keys(er).length) return
     setBusy(true)
+    setSuccess('')
     try {
       if (mode === 'register') await onRegister(f.name.trim(), email, f.password)
-      else await onLogin(email, f.password)
+      else if (mode === 'login' || mode === 'landing') await onLogin(email, f.password)
+      else if (mode === 'forgot-password') {
+        const result = await api.requestPasswordReset(email)
+        setSuccess(result.message)
+      } else if (mode === 'reset-password' && resetToken) {
+        await api.confirmPasswordReset(resetToken, f.password)
+        onPasswordResetComplete?.()
+      }
     } catch (error) {
       const apiError = error instanceof ApiError ? error : undefined
-      if (mode === 'login' && apiError?.status === 401) {
-        setErr({ form: "We couldn't sign you in. Check your email and password, or choose Create one if you haven't registered yet." })
-      } else if (apiError?.fieldErrors && Object.keys(apiError.fieldErrors).length > 0) {
+      if (apiError?.fieldErrors && Object.keys(apiError.fieldErrors).length > 0) {
         setErr(apiError.fieldErrors)
+      } else if (mode === 'login' && apiError?.status === 401) {
+        setErr({ form: "We couldn't sign you in. Check your email and password, or choose Create one if you haven't registered yet." })
+      } else if (mode === 'reset-password' && apiError?.status === 400) {
+        setErr({ form: 'This password reset link is invalid or expired. Request a new one.' })
+      } else if (mode === 'forgot-password') {
+        setErr({ form: 'We could not process your request. Please try again.' })
       } else {
         setErr({ form: apiError?.message ?? 'Could not complete your request. Please try again.' })
       }
@@ -93,32 +116,46 @@ export default function AuthPage({ onLogin, onRegister, initialMode = 'landing',
       <section className="auth-panel flex min-w-0 items-center justify-center overflow-hidden p-6 sm:p-10">
         <form onSubmit={submit} className="w-full max-w-sm space-y-4" aria-busy={busy}>
           <div className="mb-8 lg:hidden"><Logo /></div>
-          <h2 className="font-display text-3xl">{mode === 'login' ? 'Welcome back' : 'Start your journey'}</h2>
-          <p className="pb-2 text-sm text-ink/60">{mode === 'login' ? 'Sign in to your travel plans.' : 'Create an account to plan trips.'}</p>
+          <h2 className="font-display text-3xl">{mode === 'login' ? 'Welcome back' : mode === 'register' ? 'Start your journey' : mode === 'forgot-password' ? 'Reset your password' : 'Choose a new password'}</h2>
+          <p className="pb-2 text-sm text-ink/60">{mode === 'login' ? 'Sign in to your travel plans.' : mode === 'register' ? 'Create an account to plan trips.' : mode === 'forgot-password' ? "Enter your email and we'll send a reset link if an account exists." : 'Choose a new password for your Yonder account.'}</p>
           <fieldset disabled={busy} className="min-w-0 space-y-4 border-0 p-0">
           {mode === 'register' && <Field label="Full name" error={err.name}><input className="input" value={f.name} onChange={set('name')} placeholder="Juan Dela Cruz" autoComplete="name" /></Field>}
-          <Field label="Email" error={err.email}><input className="input" type="email" value={f.email} onChange={set('email')} placeholder="you@example.com" /></Field>
-          <Field label="Password" error={err.password}><PasswordInput value={f.password} onChange={set('password')} placeholder={mode === 'register' ? 'At least 8 characters' : 'Enter your password'} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} /></Field>
+          {mode !== 'reset-password' && <Field label="Email" error={err.email}><input className="input" type="email" value={f.email} onChange={set('email')} placeholder="you@example.com" autoComplete="email" /></Field>}
+          {(mode === 'login' || mode === 'landing' || mode === 'register' || mode === 'reset-password') && <Field label="Password" error={err.password}><PasswordInput value={f.password} onChange={set('password')} placeholder={mode === 'register' || mode === 'reset-password' ? 'At least 8 characters' : 'Enter your password'} autoComplete={mode === 'register' || mode === 'reset-password' ? 'new-password' : 'current-password'} /></Field>}
           {mode === 'register' && <p className="-mt-2 text-xs leading-relaxed text-ink/55">At least 8 characters with uppercase and lowercase letters, a number, and a special character.</p>}
-          {mode === 'register' && <Field label="Confirm password" error={err.confirm}><PasswordInput value={f.confirm} onChange={set('confirm')} placeholder="Re-enter your password" autoComplete="new-password" /></Field>}
+          {(mode === 'register' || mode === 'reset-password') && <Field label="Confirm password" error={err.confirm}><PasswordInput value={f.confirm} onChange={set('confirm')} placeholder="Re-enter your password" autoComplete="new-password" /></Field>}
+          {mode === 'reset-password' && <p className="-mt-2 text-xs leading-relaxed text-ink/55">At least 8 characters with uppercase and lowercase letters, a number, and a special character.</p>}
+          {mode === 'login' && <div className="-mt-2 text-right"><button type="button" className="text-sm font-semibold text-pine underline-offset-4 hover:underline" onClick={() => { setMode('forgot-password'); setErr({}); setSuccess('') }}>Forgot password?</button></div>}
           {err.form && <p role="alert" className="rounded-xl border border-clay/20 bg-clay/10 px-3 py-2.5 text-sm leading-relaxed text-clay">{err.form}</p>}
+          {success && <p role="status" className="rounded-xl border border-pine/20 bg-pine/5 px-3 py-2.5 text-sm leading-relaxed text-pine">{success}</p>}
           <button className="btn btn-primary inline-flex w-full items-center justify-center gap-2 py-3" type="submit">
             {busy && <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-r-transparent" aria-hidden="true" />}
-            <span>{busy ? mode === 'register' ? 'Creating account...' : 'Signing in...' : mode === 'login' ? 'Sign in' : 'Create account'}</span>
+            <span>{busy
+              ? mode === 'register' ? 'Creating account...' : mode === 'login' || mode === 'landing' ? 'Signing in...' : mode === 'forgot-password' ? 'Sending link...' : 'Updating password...'
+              : mode === 'login' ? 'Sign in' : mode === 'register' || mode === 'landing' ? 'Create account' : mode === 'forgot-password' ? 'Send reset link' : 'Update password'}</span>
           </button>
-          {busy && <p role="status" className="sr-only">{mode === 'register' ? 'Creating account...' : 'Signing in...'}</p>}
-          <p className="text-center text-sm text-ink/60">
+          {busy && <p role="status" className="sr-only">{mode === 'register' ? 'Creating account...' : mode === 'login' || mode === 'landing' ? 'Signing in...' : mode === 'forgot-password' ? 'Sending password reset link...' : 'Updating password...'}</p>}
+          {(mode === 'login' || mode === 'register') ? <p className="text-center text-sm text-ink/60">
             {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
             <button type="button" className="font-semibold text-pine underline-offset-4 hover:underline" onClick={() => {
               const nextMode = mode === 'login' ? 'register' : 'login'
               setMode(nextMode)
               setF({ name: '', email: '', password: '', confirm: '' })
               setErr({})
+              setSuccess('')
               onModeChange?.(nextMode)
             }}>
               {mode === 'login' ? 'Create one' : 'Sign in'}
             </button>
-          </p>
+          </p> : <p className="text-center text-sm text-ink/60">
+            <button type="button" className="font-semibold text-pine underline-offset-4 hover:underline" onClick={() => {
+              setMode('login')
+              setF({ name: '', email: '', password: '', confirm: '' })
+              setErr({})
+              setSuccess('')
+              onModeChange?.('login')
+            }}>Back to sign in</button>
+          </p>}
           </fieldset>
         </form>
       </section>
