@@ -9,6 +9,7 @@ export default function CoverPicker({ trip, onSave, onClose }: { trip: Trip; onS
   const [color, setColor] = useState(trip.color ?? THEMES[0])
   const [pool, setPool] = useState<{ key: string; src: string; from: string }[]>([])
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
 
   useEffect(() => {
     const urls: string[] = []
@@ -28,7 +29,16 @@ export default function CoverPicker({ trip, onSave, onClose }: { trip: Trip; onS
   const pick = async (src: string) => {
     if (src.startsWith('data:')) return setCover(src)
     setBusy(true)
-    try { setCover(await resizeImage(new File([await (await fetchAsset(src)).blob()], 'c.jpg'), 1200)) } finally { setBusy(false) }
+    setError('')
+    try {
+      const response = await fetchAsset(src)
+      if (!response.ok) throw new Error(`Photo request failed (${response.status})`)
+      setCover(await resizeImage(new File([await response.blob()], 'c.jpg'), 1200))
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not prepare the selected photo.')
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -43,9 +53,19 @@ export default function CoverPicker({ trip, onSave, onClose }: { trip: Trip; onS
       </div>
 
       <div className="mb-5 flex flex-wrap gap-2">
-        <label className="btn btn-primary cursor-pointer">Upload photo<input type="file" accept="image/*" className="hidden" onChange={async e => { const f = e.target.files?.[0]; if (f) { setBusy(true); try { setCover(await resizeImage(f, 1200)) } finally { setBusy(false) } } }} /></label>
+        <label className="btn btn-primary cursor-pointer">Upload photo<input type="file" accept="image/*" className="hidden" onChange={async e => {
+          const file = e.target.files?.[0]
+          e.currentTarget.value = ''
+          if (!file) return
+          setBusy(true)
+          setError('')
+          try { setCover(await resizeImage(file, 1200)) }
+          catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not prepare the cover photo.') }
+          finally { setBusy(false) }
+        }} /></label>
         {cover && <button className="btn btn-danger ring-1 ring-line" onClick={() => setCover(undefined)}>Remove photo</button>}
       </div>
+      {error && <p role="alert" className="mb-4 text-sm text-clay">{error}</p>}
 
       <div className="mb-2 text-[13px] font-medium text-ink/80">From this trip</div>
       {pool.length ? (

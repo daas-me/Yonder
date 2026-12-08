@@ -1,0 +1,1 @@
+ALTER TABLE yonder.trips ADD COLUMN revision BIGINT NOT NULL DEFAULT 0;

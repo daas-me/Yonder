@@ -121,6 +121,11 @@ export default function AccountPage({ user, trips, prefs, theme, initialTab = 'p
       setReviewError(error instanceof Error ? error.message : 'Could not update your password.')
     }
   }
+  const stagePhotoChange = (photo: string | null) => {
+    setPendingPhoto(photo)
+    setReviewError('')
+    setReview('photo')
+  }
   const deleteAccount = async () => {
     try {
       await onDeleteAccount()
@@ -132,12 +137,12 @@ export default function AccountPage({ user, trips, prefs, theme, initialTab = 'p
   const uploadPhoto = async (file?: File) => {
     if (!file) return
     try {
-      setPendingPhoto(await resizeImage(file, 320))
+      stagePhotoChange(await resizeImage(file, 320))
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not upload your profile photo.')
     }
   }
-  const removePhoto = () => setPendingPhoto(user.photoUrl ? null : undefined)
+  const removePhoto = () => stagePhotoChange(null)
   const profileDetailsChanged = profile.name.trim() !== user.name || profile.email.trim().toLowerCase() !== user.email || profile.homeCity.trim() !== user.homeCity
   const profileChanged = profileDetailsChanged || prefsDraft.currency !== prefs.currency
   const profilePhotoChanged = pendingPhoto !== undefined
@@ -225,7 +230,7 @@ export default function AccountPage({ user, trips, prefs, theme, initialTab = 'p
         <h1 className="font-display text-4xl font-semibold sm:text-5xl">Account</h1>
         <p className="mt-1 text-sm text-ink/55">Your profile, trip defaults, reminders and how Yonder looks.</p>
       </div>
-      <PassportCard user={previewUser} trips={trips} onAvatar={setPendingPhoto} />
+      <PassportCard user={previewUser} trips={trips} onAvatar={stagePhotoChange} />
 
       <div className="rounded-xl bg-ink/5 p-1">
         <div ref={sectionMenuRef} className="relative sm:hidden">

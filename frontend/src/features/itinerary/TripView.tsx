@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, assetUrl, geocode, shareLink, type Weather, weatherFor, weatherLabel } from '../../services'
+import { api, assetUrl, geocode, shareLink, type TripPhotoAttachment, type Weather, weatherFor, weatherLabel } from '../../services'
 import { type Activity, type Cat, catOf, CATS, type Check, Confirm, defaultTripCover, dayList, daysBetween, display, fmt, fmtTemp, fmtTime, fromBaseCurrency, type Memory, Modal, php, planned, PlusIcon, STATUS, type ActStatus, sortActs, toBaseCurrency, total, totalActual, type Trip, uid } from '../../shared'
 import { BudgetModal, BudgetOverview } from '../budget'
 import { Discover } from '../discover'
@@ -10,14 +10,27 @@ import { CoverPicker, DuplicateForm, TripForm } from '../trips'
 import { WeatherIcon } from '../weather'
 import { ActivityForm } from './ActivityForm'
 
-type Props = { trip: Trip; fresh?: boolean; readOnly?: boolean; onBack: () => void; onUpdate: (t: Trip) => void | boolean | Promise<void | boolean>; onDelete: () => void; onDuplicate: (t: Trip) => void; notify: (m: string) => void }
+type Props = { trip: Trip; fresh?: boolean; readOnly?: boolean; onBack: () => void; onUpdate: (t: Trip, attachment?: TripPhotoAttachment) => void | boolean | Promise<void | boolean>; onDelete: () => void; onDuplicate: (t: Trip) => void; notify: (m: string) => void }
+
+type TripViewMode = 'timeline' | 'board' | 'map' | 'discover'
+
+function initialTripViewMode(tripId: string, fresh?: boolean, readOnly?: boolean): TripViewMode {
+  try {
+    const saved = sessionStorage.getItem(`yonder.trip-view.${readOnly ? 'shared' : 'owned'}.${tripId}`)
+    if (saved === 'timeline' || saved === 'board' || saved === 'map' || (saved === 'discover' && !readOnly)) return saved
+  } catch {
+    // Keep the default view if session storage is unavailable.
+  }
+  return fresh && !readOnly ? 'discover' : 'timeline'
+}
 
 export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDelete, onDuplicate, notify }: Props) {
   const [editTrip, setEditTrip] = useState(false)
   const [tripUpdated, setTripUpdated] = useState<Trip | null>(null)
   const [actForm, setActForm] = useState<{ act?: Activity; init?: Partial<Activity> } | null>(null)
   const [confirm, setConfirm] = useState<null | { kind: 'trip' } | { kind: 'act'; id: string }>(null)
-  const [mode, setMode] = useState<'timeline' | 'board' | 'map' | 'discover'>(fresh && !readOnly ? 'discover' : 'timeline')
+  const [mode, setMode] = useState<TripViewMode>(() => initialTripViewMode(trip.id, fresh, readOnly))
+  const [activityPhotoVersions, setActivityPhotoVersions] = useState<Record<string, number>>({})
   const [viewMenuOpen, setViewMenuOpen] = useState(false)
   const [share, setShare] = useState('')
   const [shareExpires, setShareExpires] = useState('')
@@ -27,10 +40,21 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
   const [locating, setLocating] = useState(false)
   const [budgetOpen, setBudgetOpen] = useState(false)
   const [coverOpen, setCoverOpen] = useState(false)
+  const [coverPhotoVersion, setCoverPhotoVersion] = useState(0)
+  const [pendingCoverSave, setPendingCoverSave] = useState<Pick<Trip, 'cover' | 'color'> | null>(null)
+  const [pendingActivityPhoto, setPendingActivityPhoto] = useState<{ activityId: string; title: string; file: File } | null>(null)
   const [journal, setJournal] = useState<null | 'trip' | string>(null)
   const tripRef = useRef(trip)
   const viewMenuRef = useRef<HTMLDivElement>(null)
   tripRef.current = trip
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(`yonder.trip-view.${readOnly ? 'shared' : 'owned'}.${trip.id}`, mode)
+    } catch {
+      // The selected view still works for the current page if session storage is unavailable.
+    }
+  }, [mode, readOnly, trip.id])
 
   const sorted = useMemo(() => sortActs(trip.activities), [trip.activities])
   const days = useMemo(() => dayList(trip.start, trip.end).map(date => ({ date, acts: sorted.filter(a => a.date === date) })), [sorted, trip.start, trip.end])
@@ -40,6 +64,10 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
   const logged = trip.activities.filter(a => a.actual != null)
   const today = new Date().toISOString().slice(0, 10)
   const status = today < trip.start ? `Starts in ${daysBetween(today, trip.start) - 1} days` : today > trip.end ? 'Completed' : 'Happening now'
+  const baseCoverUrl = assetUrl(trip.cover ?? defaultTripCover(trip.color, trip.destination))
+  const coverUrl = coverPhotoVersion
+    ? `${baseCoverUrl}${baseCoverUrl.includes('?') ? '&' : '?'}v=${coverPhotoVersion}`
+    : baseCoverUrl
   useEffect(() => {
     if (!viewMenuOpen) return
     const handlePointerDown = (event: PointerEvent) => {
@@ -70,21 +98,13 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trip.destination, trip.start, trip.end, trip.geo?.lat])
 
-  const patchAct = (id: string, p: Partial<Activity>) => {
-    const current = tripRef.current.activities.find(activity => activity.id === id)
-    const save = () => onUpdate({ ...tripRef.current, activities: tripRef.current.activities.map(a => (a.id === id ? { ...a, ...p } : a)) })
-    if (p.image === undefined && current?.image?.includes('/photos/activities/')) {
-      void api.deleteActivityPhoto(tripRef.current.id, id)
-        .then(save)
-        .catch(error => notify(error instanceof Error ? `Could not remove photo: ${error.message}` : 'Could not remove photo'))
-      return
-    }
-    save()
+  const patchAct = (id: string, patch: Partial<Activity>, attachment?: TripPhotoAttachment) => {
+    const current = tripRef.current
+    return onUpdate({ ...current, activities: current.activities.map(a => a.id === id ? { ...a, ...patch } : a) }, attachment)
   }
   const locate = async (a: Activity) => {
     const g = (await geocode(`${a.location}, ${trip.destination}`)) ?? (await geocode(a.location))
-    if (g) patchAct(a.id, g)
-    return !!g
+    return !!g && await patchAct(a.id, g) !== false
   }
   const locateAll = async () => {
     setLocating(true)
@@ -99,11 +119,40 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
   const attach = async (a: Activity, f?: File) => {
     if (!f) return
     try {
-      const { url } = await api.uploadActivityPhoto(trip.id, a.id, await compress(f, 1600))
-      patchAct(a.id, { image: url })
-      notify('Photo attached')
+      const file = await compress(f, 1600)
+      const image = `/api/trips/${trip.id}/photos/activities/${a.id}`
+      if (await patchAct(a.id, { image }, { kind: 'activity', itemId: a.id, file }) !== false) {
+        setActivityPhotoVersions(current => ({ ...current, [a.id]: (current[a.id] ?? 0) + 1 }))
+        notify('Photo attached')
+      }
     } catch (error) {
       notify(error instanceof Error ? `Could not attach photo: ${error.message}` : 'Could not attach photo')
+    }
+  }
+  const requestActivityPhoto = (activity: Activity, file?: File) => {
+    if (file) setPendingActivityPhoto({ activityId: activity.id, title: activity.title, file })
+  }
+  const confirmActivityPhoto = async () => {
+    const pending = pendingActivityPhoto
+    setPendingActivityPhoto(null)
+    if (!pending) return
+    const activity = tripRef.current.activities.find(item => item.id === pending.activityId)
+    if (!activity) {
+      notify('This activity no longer exists. Refresh the trip and try again.')
+      return
+    }
+    await attach(activity, pending.file)
+  }
+  const saveCover = async (cover: Pick<Trip, 'cover' | 'color'>) => {
+    try {
+      const previousCover = tripRef.current.cover
+      if (await onUpdate({ ...tripRef.current, ...cover }) === false) return
+      if (cover.cover !== previousCover) setCoverPhotoVersion(version => version + 1)
+      setPendingCoverSave(null)
+      setCoverOpen(false)
+      notify('Cover updated')
+    } catch (error) {
+      notify(error instanceof Error ? `Could not save cover: ${error.message}` : 'Could not save cover')
     }
   }
   const createShare = async () => {
@@ -197,7 +246,7 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
         </div>
       )}
       <div className="relative mb-8 overflow-hidden rounded-3xl p-6 text-white sm:p-10 print:rounded-none print:!bg-none print:p-0 print:text-black" style={{ backgroundColor: trip.color ?? '#17675b' }}>
-        <img src={assetUrl(trip.cover ?? defaultTripCover(trip.color, trip.destination))} alt="" className="no-print absolute inset-0 h-full w-full object-cover" />
+        <img key={coverPhotoVersion} src={coverUrl} alt="" className="no-print absolute inset-0 h-full w-full object-cover" />
         <div className="no-print absolute inset-0" style={{ background: `linear-gradient(100deg, ${trip.color ?? '#17675b'} 15%, ${trip.color ?? '#17675b'}99 55%, transparent)` }} />
         <div className="relative">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -343,7 +392,7 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
             </div>
           )}
 
-          {mode === 'board' && <Tripboard trip={trip} days={days} weather={weather} readOnly={readOnly} memCount={memCount} onOpenJournal={setJournal} onAttach={attach} onLocate={locate} onPatch={patchAct} notify={notify} />}
+          {mode === 'board' && <Tripboard trip={trip} days={days} weather={weather} readOnly={readOnly} memCount={memCount} photoVersions={activityPhotoVersions} onOpenJournal={setJournal} onAttach={requestActivityPhoto} onLocate={locate} onPatch={patchAct} notify={notify} />}
 
           {mode === 'discover' && <Discover trip={trip} fresh={fresh} added={new Set(trip.activities.map(a => a.title.toLowerCase()))} onAdd={init => setActForm({ init })} />}
 
@@ -448,23 +497,46 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
       {journal && (journal === 'trip' || openAct) && (
         <MemoriesModal
           key={journal}
-          tripId={trip.id}
           readOnly={readOnly}
           title={openAct ? openAct.title : trip.name}
           subtitle={openAct ? `${fmt(openAct.date, { weekday: 'long', month: 'long', day: 'numeric' })} · ${fmtTime(openAct.time)} · ${openAct.location}` : `${trip.destination} · whole-trip journal`}
           cover={openAct ? (openAct.image ? <img src={assetUrl(openAct.image)} alt="" className="h-56 w-full object-cover" /> : openAct.lat != null ? <MapSnap lat={openAct.lat} lon={openAct.lon!} height={224} /> : <div className="h-56 bg-[repeating-linear-gradient(45deg,#f1ece0_0_10px,#ebe4d4_10px_20px)]" />)
             : trip.geo ? <MapSnap lat={trip.geo.lat} lon={trip.geo.lon} zoom={11} height={224} /> : <div className="h-56 bg-moss" />}
           memories={(openAct ? openAct.memories : trip.memories) ?? []}
-          onChange={async (m: Memory[]) => {
-            if (openAct) await onUpdate({ ...tripRef.current, activities: tripRef.current.activities.map(activity => activity.id === openAct.id ? { ...activity, memories: m } : activity) })
-            else await onUpdate({ ...tripRef.current, memories: m })
+          onChange={async (change, photo) => {
+            const current = tripRef.current
+            if (openAct && !current.activities.some(activity => activity.id === openAct.id)) return false
+            const updated = openAct
+              ? { ...current, activities: current.activities.map(activity => activity.id === openAct.id
+                  ? { ...activity, memories: change(activity.memories ?? []) } : activity) }
+              : { ...current, memories: change(current.memories ?? []) }
+            return (await onUpdate(updated, photo && { kind: 'memory', itemId: photo.memoryId, file: photo.file })) !== false
           }}
           onDownload={() => downloadMemories(trip, openAct?.id)}
           onClose={() => setJournal(null)}
           notify={notify}
         />
       )}
-      {coverOpen && <CoverPicker trip={trip} onClose={() => setCoverOpen(false)} onSave={p => { onUpdate({ ...tripRef.current, ...p }); setCoverOpen(false); notify('Cover updated') }} />}
+      {pendingActivityPhoto && <Confirm
+        title="Upload activity photo?"
+        text={`Upload a photo for “${pendingActivityPhoto.title}”? It will replace the current activity photo.`}
+        confirmLabel="Upload photo"
+        confirmClassName="btn btn-primary"
+        onNo={() => setPendingActivityPhoto(null)}
+        onYes={() => { void confirmActivityPhoto() }}
+      />}
+      {pendingCoverSave && <Confirm
+        title="Save trip cover photo?"
+        text="Confirm to save this trip cover change. The photo will be uploaded to your trip."
+        confirmLabel="Save cover"
+        confirmClassName="btn btn-primary"
+        onNo={() => setPendingCoverSave(null)}
+        onYes={() => { void saveCover(pendingCoverSave) }}
+      />}
+      {coverOpen && <CoverPicker trip={trip} onClose={() => setCoverOpen(false)} onSave={p => {
+        if (p.cover !== tripRef.current.cover) setPendingCoverSave(p)
+        else void saveCover(p)
+      }} />}
       {budgetOpen && <BudgetModal trip={trip} readOnly={readOnly} onUpdate={onUpdate} onClose={() => setBudgetOpen(false)} />}
       {dup && <DuplicateForm trip={trip} onClose={() => setDup(false)} onSave={t => { setDup(false); onDuplicate(t) }} />}
     </div>

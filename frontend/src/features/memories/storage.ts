@@ -32,12 +32,25 @@ export function compress(file: File, max = 1600): Promise<Blob> {
   return new Promise((res, rej) => {
     const img = new Image()
     img.onload = () => {
-      const k = Math.min(1, max / Math.max(img.width, img.height))
-      const c = document.createElement('canvas'); c.width = img.width * k; c.height = img.height * k
-      c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
-      c.toBlob(b => (b ? res(b) : rej()), 'image/jpeg', 0.85); URL.revokeObjectURL(img.src)
+      try {
+        const k = Math.min(1, max / Math.max(img.width, img.height))
+        const c = document.createElement('canvas')
+        c.width = Math.max(1, Math.round(img.width * k))
+        c.height = Math.max(1, Math.round(img.height * k))
+        const context = c.getContext('2d')
+        if (!context) throw new Error('Could not prepare the photo')
+        context.drawImage(img, 0, 0, c.width, c.height)
+        c.toBlob(b => b ? res(b) : rej(new Error('Could not encode the photo')), 'image/jpeg', 0.85)
+      } catch (error) {
+        rej(error)
+      } finally {
+        URL.revokeObjectURL(img.src)
+      }
     }
-    img.onerror = rej
+    img.onerror = () => {
+      URL.revokeObjectURL(img.src)
+      rej(new Error('Could not read the photo'))
+    }
     img.src = URL.createObjectURL(file)
   })
 }

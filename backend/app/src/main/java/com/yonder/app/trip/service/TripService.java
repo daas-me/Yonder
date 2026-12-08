@@ -22,6 +22,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import com.yonder.app.auth.entity.UserEntity;
 import com.yonder.app.auth.repository.UserRepository;
+import com.yonder.app.common.ConflictException;
 import com.yonder.app.common.ResourceNotFoundException;
 import com.yonder.app.trip.dto.ActivityDto;
 import com.yonder.app.trip.dto.CheckDto;
@@ -97,26 +98,21 @@ public class TripService {
                 trip.id(), "", trip.name(), trip.destination(), trip.start(), trip.end(), trip.description(),
                 trip.budget(), trip.checklist(), trip.geo(), sharedMemories, trip.extras(), trip.color(), sharedCover,
                 trip.tagline(), sharedActivities, trip.groupTrip(), safe(trip.travelers()), trip.categoryShareModes() == null
-                        ? Map.of() : trip.categoryShareModes());
+                        ? Map.of() : trip.categoryShareModes(), trip.revision());
     }
 
     @Transactional
     public String uploadMemoryPhoto(String email, String tripId, String memoryId, MultipartFile file) {
-        requireOwned(email, tripId);
-        MemoryEntity memory = memories.findByIdAndTrip_Id(memoryId, tripId)
-                .orElseThrow(() -> new ResourceNotFoundException("Memory not found"));
-        String oldKey = memory.getFileUrl();
-        String key = photos.store(file);
-        memory.setFileUrl(key);
-        deletePhotoAfterCommit(oldKey);
+        lockOwned(email, tripId).advanceRevision();
+        MemoryEntity memory = requireMemory(tripId, memoryId);
+        memory.setFileUrl(replacePhoto(memory.getFileUrl(), file));
         return "/api/trips/" + tripId + "/photos/memories/" + memoryId;
     }
 
     @Transactional
     public void deleteMemoryPhoto(String email, String tripId, String memoryId) {
-        requireOwned(email, tripId);
-        MemoryEntity memory = memories.findByIdAndTrip_Id(memoryId, tripId)
-                .orElseThrow(() -> new ResourceNotFoundException("Memory not found"));
+        lockOwned(email, tripId).advanceRevision();
+        MemoryEntity memory = requireMemory(tripId, memoryId);
         String key = memory.getFileUrl();
         memory.setFileUrl(null);
         deletePhotoAfterCommit(key);
@@ -124,23 +120,18 @@ public class TripService {
 
     @Transactional
     public String uploadActivityPhoto(String email, String tripId, String activityId, MultipartFile file) {
-        TripEntity trip = requireOwned(email, tripId);
-        ActivityEntity activity = trip.getActivities().stream()
-                .filter(candidate -> candidate.getId().equals(activityId))
-                .findFirst().orElseThrow(() -> new ResourceNotFoundException("Activity not found"));
-        String oldKey = activity.getImage();
-        String key = photos.store(file);
-        activity.setImage(key);
-        deletePhotoAfterCommit(oldKey);
+        TripEntity trip = lockOwned(email, tripId);
+        trip.advanceRevision();
+        ActivityEntity activity = requireActivity(trip, activityId);
+        activity.setImage(replacePhoto(activity.getImage(), file));
         return "/api/trips/" + tripId + "/photos/activities/" + activityId;
     }
 
     @Transactional
     public void deleteActivityPhoto(String email, String tripId, String activityId) {
-        TripEntity trip = requireOwned(email, tripId);
-        ActivityEntity activity = trip.getActivities().stream()
-                .filter(candidate -> candidate.getId().equals(activityId))
-                .findFirst().orElseThrow(() -> new ResourceNotFoundException("Activity not found"));
+        TripEntity trip = lockOwned(email, tripId);
+        trip.advanceRevision();
+        ActivityEntity activity = requireActivity(trip, activityId);
         String key = activity.getImage();
         activity.setImage(null);
         deletePhotoAfterCommit(key);
@@ -182,10 +173,9 @@ public class TripService {
 
     @Transactional
     public String uploadTripCover(String email, String tripId, MultipartFile file) {
-        TripEntity trip = requireOwned(email, tripId);
-        String oldKey = trip.getCover();
-        trip.setCover(photos.store(file));
-        deletePhotoAfterCommit(oldKey);
+        TripEntity trip = lockOwned(email, tripId);
+        trip.advanceRevision();
+        trip.setCover(replacePhoto(trip.getCover(), file));
         return "/api/trips/" + tripId + "/photos/cover";
     }
 
@@ -204,6 +194,17 @@ public class TripService {
 
     @Transactional
     public TripDto create(String email, TripDto request) {
+        return toDto(createTrip(email, request));
+    }
+
+    @Transactional
+    public TripDto createWithCover(String email, TripDto request, MultipartFile file) {
+        TripEntity trip = createTrip(email, request);
+        trip.setCover(replacePhoto(trip.getCover(), file));
+        return toDto(trip);
+    }
+
+    private TripEntity createTrip(String email, TripDto request) {
         validateDates(request);
         UserEntity user = users.findByEmailIgnoreCase(email)
                 .orElseThrow(() -> new ResourceNotFoundException("Account not found"));
@@ -216,7 +217,7 @@ public class TripService {
         applyTripFields(trip, request);
         trip = trips.save(trip);
         applyChildren(trip, request);
-        return toDto(trip);
+        return trip;
     }
 
     @Transactional
@@ -250,19 +251,49 @@ public class TripService {
 
     @Transactional
     public TripDto update(String email, String id, TripDto request) {
+        return toDto(applyUpdate(email, id, request));
+    }
+
+    @Transactional
+    public TripDto updateWithPhoto(String email, String id, TripDto request, String kind, String itemId, MultipartFile file) {
+        TripEntity trip = applyUpdate(email, id, request);
+        switch (kind) {
+            case "cover" -> {
+                if (itemId != null) {
+                    throw new IllegalArgumentException("A trip cover cannot have an item id");
+                }
+                trip.setCover(replacePhoto(trip.getCover(), file));
+            }
+            case "activity" -> {
+                ActivityEntity activity = requireActivity(trip, itemId);
+                activity.setImage(replacePhoto(activity.getImage(), file));
+            }
+            case "memory" -> {
+                MemoryEntity memory = requireMemory(id, itemId);
+                if (!"photo".equals(memory.getKind())) {
+                    throw new IllegalArgumentException("Only photo memories can have an attachment");
+                }
+                memory.setFileUrl(replacePhoto(memory.getFileUrl(), file));
+            }
+            default -> throw new IllegalArgumentException("Unknown trip photo kind");
+        }
+        return toDto(trip);
+    }
+
+    private TripEntity applyUpdate(String email, String id, TripDto request) {
         if (!id.equals(request.id())) {
             throw new IllegalArgumentException("Trip id in request must match the URL");
         }
         validateDates(request);
-        TripEntity trip = requireOwned(email, id);
+        TripEntity trip = requireRevision(email, id, request.revision());
         applyTripFields(trip, request);
         applyChildren(trip, request);
-        return toDto(trip);
+        return trip;
     }
 
     @Transactional
     public void delete(String email, String id) {
-        TripEntity trip = requireOwned(email, id);
+        TripEntity trip = lockOwned(email, id);
         deleteTrip(trip);
     }
 
@@ -283,6 +314,31 @@ public class TripService {
     private TripEntity requireOwned(String email, String id) {
         return trips.findByIdAndUser_EmailIgnoreCase(id, email)
                 .orElseThrow(() -> new ResourceNotFoundException("Trip not found"));
+    }
+
+    private TripEntity requireRevision(String email, String id, Long expectedRevision) {
+        TripEntity trip = lockOwned(email, id);
+        if (expectedRevision == null || expectedRevision != trip.getRevision()) {
+            throw new ConflictException("This trip has changed. Reload the latest trip and try your edit again.");
+        }
+        trip.advanceRevision();
+        return trip;
+    }
+
+    private TripEntity lockOwned(String email, String id) {
+        return trips.lockOwned(id, email)
+                .orElseThrow(() -> new ResourceNotFoundException("Trip not found"));
+    }
+
+    private ActivityEntity requireActivity(TripEntity trip, String activityId) {
+        return trip.getActivities().stream()
+                .filter(activity -> activity.getId().equals(activityId))
+                .findFirst().orElseThrow(() -> new ResourceNotFoundException("Activity not found"));
+    }
+
+    private MemoryEntity requireMemory(String tripId, String memoryId) {
+        return memories.findByIdAndTrip_Id(memoryId, tripId)
+                .orElseThrow(() -> new ResourceNotFoundException("Memory not found"));
     }
 
     private void validateDates(TripDto trip) {
@@ -355,7 +411,7 @@ public class TripService {
         String cover = request.cover();
         if (("/api/trips/" + trip.getId() + "/photos/cover").equals(cover)) {
             cover = trip.getCover();
-        } else if (cover != null && cover.startsWith("/api/")) {
+        } else if (photos.isPhotoKey(cover) || (cover != null && cover.startsWith("/api/"))) {
             cover = null;
         }
         if (!java.util.Objects.equals(cover, trip.getCover())) {
@@ -403,8 +459,11 @@ public class TripService {
             String currentPhotoUrl = "/api/trips/" + trip.getId() + "/photos/activities/" + dto.id();
             if (currentPhotoUrl.equals(image)) {
                 image = activity.getImage();
-            } else if (image != null && image.startsWith("/api/")) {
+            } else if (photos.isPhotoKey(image) || (image != null && image.startsWith("/api/"))) {
                 image = null;
+            }
+            if (!java.util.Objects.equals(image, activity.getImage())) {
+                deletePhotoAfterCommit(activity.getImage());
             }
             activity.setImage(image);
             activity.setLatitude(dto.lat());
@@ -549,7 +608,8 @@ public class TripService {
                         ? "/api/trips/" + trip.getId() + "/photos/cover" : trip.getCover(),
                 trip.getTagline(), activities, trip.isGroupTrip(),
                 safe(readJson(trip.getTravelersJson(), new TypeReference<List<TravelerDto>>() {})),
-                emptyMap(readJson(trip.getCategoryShareModesJson(), new TypeReference<Map<String, String>>() {})));
+                emptyMap(readJson(trip.getCategoryShareModesJson(), new TypeReference<Map<String, String>>() {})),
+                trip.getRevision());
     }
 
     private static <T> List<T> safe(List<T> values) {
@@ -601,6 +661,20 @@ public class TripService {
                 memory.photoUrl() == null ? null : url);
     }
 
+    private String replacePhoto(String oldKey, MultipartFile file) {
+        String newKey = photos.store(file);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_ROLLED_BACK) {
+                    photos.delete(newKey);
+                }
+            }
+        });
+        deletePhotoAfterCommit(oldKey);
+        return newKey;
+    }
+
     private void deletePhotoAfterCommit(String key) {
         if (!photos.isPhotoKey(key)) {
             return;
@@ -608,8 +682,10 @@ public class TripService {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
-                public void afterCommit() {
-                    photos.delete(key);
+                public void afterCompletion(int status) {
+                    if (status == STATUS_COMMITTED) {
+                        photos.delete(key);
+                    }
                 }
             });
         } else {

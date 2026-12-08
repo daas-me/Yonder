@@ -37,6 +37,20 @@ export class ApiError extends Error {
   }
 }
 
+export type TripPhotoAttachment =
+  | { kind: 'cover'; file: Blob }
+  | { kind: 'activity' | 'memory'; itemId: string; file: Blob }
+
+function tripBody(trip: Trip, attachment?: TripPhotoAttachment) {
+  if (!attachment) return JSON.stringify(trip)
+  const form = new FormData()
+  form.append('trip', new Blob([JSON.stringify(trip)], { type: 'application/json' }))
+  form.append('file', attachment.file, 'photo.jpg')
+  form.append('kind', attachment.kind)
+  if (attachment.kind !== 'cover') form.append('itemId', attachment.itemId)
+  return form
+}
+
 const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? '/api').replace(/\/$/, '')
 let cachedCsrfToken: string | undefined
 let csrfTokenRequest: Promise<string> | undefined
@@ -112,11 +126,13 @@ export const api = {
     return request<{ url: string }>(`/trips/${encodeURIComponent(tripId)}/photos/cover`, { method: 'PUT', body: form })
   },
   listTrips: () => request<Trip[]>('/trips'),
+  getTrip: (id: string) => request<Trip>(`/trips/${encodeURIComponent(id)}`),
   discoverPlaces: (lat: number, lon: number) =>
     request<NearbyPlace[]>(`/discover/places?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`),
-  createTrip: (trip: Trip) => request<Trip>('/trips', { method: 'POST', body: JSON.stringify(trip) }),
-  updateTrip: (trip: Trip) =>
-    request<Trip>(`/trips/${encodeURIComponent(trip.id)}`, { method: 'PUT', body: JSON.stringify(trip) }),
+  createTrip: (trip: Trip, attachment?: TripPhotoAttachment) =>
+    request<Trip>('/trips', { method: 'POST', body: tripBody(trip, attachment) }),
+  updateTrip: (trip: Trip, attachment?: TripPhotoAttachment) =>
+    request<Trip>(`/trips/${encodeURIComponent(trip.id)}`, { method: 'PUT', body: tripBody(trip, attachment) }),
   deleteTrip: (id: string) => request<void>(`/trips/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   sharedTrip: (token: string) => request<Trip>(`/shared/${encodeURIComponent(token)}`),
   createShare: (tripId: string) =>
