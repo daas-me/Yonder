@@ -11,7 +11,7 @@ import { api, ApiError, assetUrl, fetchCurrencyQuote, readShareToken, type Curre
 import { Confirm, DEFAULT_PREFS, display, load, Logo, Notice, notificationsFor, prefsOf, type CurrencyCode, type Note, type Prefs, type ThemePref, type Trip, uid, type User } from '../shared'
 
 /* ---------------- App ---------------- */
-type AppView = { page: 'landing' | 'trips' | 'login' | 'register' } | { page: 'trip'; id: string; fresh?: boolean } | { page: 'account'; tab?: AccountTab }
+type AppView = { page: 'landing' | 'trips' | 'login' | 'register' } | { page: 'trip'; id: string; fresh?: boolean } | { page: 'account'; tab?: AccountTab } | { page: 'password-reset'; token: string }
 
 function initialTheme(): ThemePref {
   const saved = load<unknown>('yonder.theme', null)
@@ -25,6 +25,9 @@ function initialView(): AppView {
   if (path === '/') return { page: 'landing' }
   if (path === '/login') return { page: 'login' }
   if (path === '/register') return { page: 'register' }
+  if (path === '/reset-password') {
+    return { page: 'password-reset', token: new URLSearchParams(location.search).get('token') ?? '' }
+  }
   if (path === '/account') {
     const tab = new URLSearchParams(location.search).get('tab')
     if (tab === 'profile' || tab === 'defaults' || tab === 'notifications' || tab === 'display' || tab === 'security') {
@@ -58,6 +61,9 @@ function initialView(): AppView {
 function viewPath(view: AppView) {
   if (view.page === 'landing') return '/'
   if (view.page === 'login' || view.page === 'register') return `/${view.page}`
+  if (view.page === 'password-reset') {
+    return view.token ? `/reset-password?token=${encodeURIComponent(view.token)}` : '/reset-password'
+  }
   if (view.page === 'account') return view.tab ? `/account?tab=${encodeURIComponent(view.tab)}` : '/account'
   if (view.page === 'trip') return `/trips/${encodeURIComponent(view.id)}`
   return '/home'
@@ -81,14 +87,15 @@ export default function App() {
   const tripListRequest = useRef(0)
   const [tripLoad, setTripLoad] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [checkingSession, setCheckingSession] = useState(() =>
-    view.page !== 'login' && view.page !== 'register' && !readShareToken())
+    view.page !== 'login' && view.page !== 'register' && view.page !== 'password-reset' && !readShareToken())
   const pendingProtectedView = useRef<AppView | null>(null)
   const navigate = (next: AppView) => {
     const path = viewPath(next)
     if (`${location.pathname}${location.search}` !== path) {
       const switchingAuthMode = (view.page === 'login' || view.page === 'register')
         && (next.page === 'login' || next.page === 'register')
-      history[switchingAuthMode ? 'replaceState' : 'pushState'](null, '', path)
+      const completingPasswordReset = view.page === 'password-reset' && next.page === 'login'
+      history[switchingAuthMode || completingPasswordReset ? 'replaceState' : 'pushState'](null, '', path)
     }
     setView(next)
   }
@@ -101,7 +108,8 @@ export default function App() {
     const path = viewPath(view)
     if (`${location.pathname}${location.search}` !== path) history.replaceState(null, '', path)
     try {
-      sessionStorage.setItem('yonder.view', JSON.stringify(view))
+      if (view.page === 'password-reset') sessionStorage.removeItem('yonder.view')
+      else sessionStorage.setItem('yonder.view', JSON.stringify(view))
     } catch {
       // Navigation still works for the current page if session storage is unavailable.
     }
@@ -266,7 +274,7 @@ export default function App() {
     return () => { active = false }
   }, [])
   useEffect(() => {
-    if (checkingSession || user || readShareToken() || view.page === 'landing' || view.page === 'login' || view.page === 'register') return
+    if (checkingSession || user || readShareToken() || view.page === 'landing' || view.page === 'login' || view.page === 'register' || view.page === 'password-reset') return
     pendingProtectedView.current = view
     history.replaceState(null, '', '/login')
     setView({ page: 'login' })
@@ -417,8 +425,13 @@ export default function App() {
     return <main role="status" className="flex min-h-screen items-center justify-center text-sm text-ink/60">Opening Yonder…</main>
   }
   if (!user) return <div className="relative"><div className="absolute right-4 top-4 z-10">{themeBtn}</div><AuthPage
-    initialMode={view.page === 'landing' ? 'landing' : view.page === 'register' ? 'register' : 'login'}
+    initialMode={view.page === 'landing' ? 'landing' : view.page === 'register' ? 'register' : view.page === 'password-reset' ? 'reset-password' : 'login'}
+    resetToken={view.page === 'password-reset' ? view.token : undefined}
     onModeChange={mode => navigate({ page: mode })}
+    onPasswordResetComplete={() => {
+      setNotice('Password updated. Sign in with your new password.')
+      navigate({ page: 'login' })
+    }}
     onLogin={signIn}
     onRegister={register}
   />{noticeEl}</div>

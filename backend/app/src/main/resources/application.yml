@@ -1,4 +1,6 @@
 spring:
+  config:
+    import: optional:file:.env[.properties]
   application:
     name: yonder-api
   datasource:
@@ -38,6 +40,12 @@ server:
 yonder:
   cors:
     allowed-origin: ${FRONTEND_ORIGIN:http://localhost:8443}
+  password-reset:
+    url: ${PASSWORD_RESET_URL:${FRONTEND_ORIGIN:http://localhost:8443}/reset-password}
+    resend:
+      api-key: ${RESEND_API_KEY:}
+      template-id: ${RESEND_TEMPLATE_ID:}
+      from: "${RESEND_FROM:Yonder <onboarding@resend.dev>}"
   storage:
     provider: ${PHOTO_STORAGE_PROVIDER:local}
     photos-directory: ${PHOTO_STORAGE_DIR:./data/photos}

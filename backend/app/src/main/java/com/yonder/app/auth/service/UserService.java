@@ -14,6 +14,7 @@ import com.yonder.app.auth.dto.ProfileRequest;
 import com.yonder.app.auth.dto.RegisterRequest;
 import com.yonder.app.auth.dto.UserDto;
 import com.yonder.app.auth.entity.UserEntity;
+import com.yonder.app.auth.repository.PasswordResetTokenRepository;
 import com.yonder.app.auth.repository.UserRepository;
 import com.yonder.app.common.ConflictException;
 import com.yonder.app.common.ResourceNotFoundException;
@@ -26,13 +27,19 @@ public class UserService {
     private final PasswordEncoder passwordEncoder;
     private final TripService trips;
     private final PhotoStorageService photos;
+    private final PasswordResetTokenRepository resetTokens;
 
     public UserService(
-            UserRepository users, PasswordEncoder passwordEncoder, TripService trips, PhotoStorageService photos) {
+            UserRepository users,
+            PasswordEncoder passwordEncoder,
+            TripService trips,
+            PhotoStorageService photos,
+            PasswordResetTokenRepository resetTokens) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.trips = trips;
         this.photos = photos;
+        this.resetTokens = resetTokens;
     }
 
     @Transactional
@@ -70,6 +77,9 @@ public class UserService {
         users.findByEmailIgnoreCase(nextEmail)
                 .filter(existing -> !existing.getId().equals(user.getId()))
                 .ifPresent(existing -> { throw new ConflictException("An account with this email already exists"); });
+        if (!user.getEmail().equals(nextEmail)) {
+            resetTokens.deleteByUserId(user.getId());
+        }
         user.setName(request.name().trim());
         user.setEmail(nextEmail);
         user.setHomeCity(request.homeCity() == null ? "" : request.homeCity().trim());
@@ -105,6 +115,7 @@ public class UserService {
         if (!passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
             throw new IllegalArgumentException("Current password is incorrect");
         }
+        resetTokens.deleteByUserId(user.getId());
         user.setPasswordHash(passwordEncoder.encode(newPassword));
     }
 
