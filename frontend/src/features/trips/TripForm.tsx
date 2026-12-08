@@ -19,6 +19,7 @@ export function TripForm({ trip, defaults, onSave, onClose }: { trip?: Trip; def
   const [pendingChanges, setPendingChanges] = useState<TripFormValues | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
+  const [coverError, setCoverError] = useState('')
   const dayCount = f.start && f.end && f.end >= f.start ? daysBetween(f.start, f.end) : 0
   const suggestedBudget = !trip && !budgetTouched && defaults?.dailyBudget && dayCount > 0
     ? fromBaseCurrency(defaults.dailyBudget * dayCount).toFixed(2)
@@ -56,7 +57,7 @@ export function TripForm({ trip, defaults, onSave, onClose }: { trip?: Trip; def
       categoryShareModes: Object.fromEntries((Object.keys(DEFAULT_CATEGORY_SHARE_MODES) as Cat[]).map(category =>
         [category, categoryShareModes[category] ?? DEFAULT_CATEGORY_SHARE_MODES[category]])),
       }
-      if (trip) setPendingChanges(values)
+      if (trip || values.cover?.startsWith('data:')) setPendingChanges(values)
       else void onSave(values)
     }
   }
@@ -73,34 +74,37 @@ export function TripForm({ trip, defaults, onSave, onClose }: { trip?: Trip; def
       setSaving(false)
     }
   }
-  const modalTitle = pendingChanges ? 'Confirm trip changes' : trip ? 'Edit trip' : 'Design a new trip'
+  const modalTitle = pendingChanges ? trip ? 'Confirm trip changes' : 'Confirm new trip' : trip ? 'Edit trip' : 'Design a new trip'
   return (
     <Modal
       title={modalTitle}
       eyebrow={pendingChanges ? 'READY FOR REVIEW' : trip ? 'YOUR JOURNEY' : 'PLAN A JOURNEY'}
-      subtitle={pendingChanges ? 'Take one last look before these updates are saved.' : trip ? 'Update the details, plans, and budget for this trip.' : 'Gather the details now. You can shape the itinerary as you go.'}
+      subtitle={pendingChanges ? 'Take one last look before this trip is saved.' : trip ? 'Update the details, plans, and budget for this trip.' : 'Gather the details now. You can shape the itinerary as you go.'}
       icon={<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5"><path d="m21 3-6.5 18-3.5-8-8-3.5L21 3Z" /><path d="M11 13 21 3" /></svg>}
       onClose={onClose}
       wide
       animated
       mobilePosition="center"
     >
-      {pendingChanges && trip ? (
-        <div key="confirm-trip-changes" className="trip-confirm-content space-y-5">
+      {pendingChanges ? (
+        <div key={trip ? 'confirm-trip-changes' : 'confirm-new-trip'} className="trip-confirm-content space-y-5">
           <div>
-            <p className="font-display text-xl font-semibold">Save these changes?</p>
-            <p className="mt-1 text-sm text-ink/60">Review the updated trip details before saving.</p>
+            <p className="font-display text-xl font-semibold">{trip ? 'Save these changes?' : 'Create this trip?'}</p>
+            <p className="mt-1 text-sm text-ink/60">{pendingChanges.cover?.startsWith('data:')
+              ? 'Confirm to create this trip and upload its selected cover photo.'
+              : 'Review the trip details before continuing.'}</p>
           </div>
           <dl className="divide-y divide-line rounded-xl bg-sand/60 px-4">
             <div className="flex items-center justify-between gap-4 py-3 text-sm"><dt className="text-ink/55">Trip</dt><dd className="truncate text-right font-medium">{pendingChanges.name}</dd></div>
             <div className="flex items-center justify-between gap-4 py-3 text-sm"><dt className="text-ink/55">Destination</dt><dd className="truncate text-right font-medium">{pendingChanges.destination}</dd></div>
             <div className="flex items-center justify-between gap-4 py-3 text-sm"><dt className="text-ink/55">Trip type</dt><dd className="text-right font-medium">{pendingChanges.groupTrip ? `Group · ${pendingChanges.travelers?.length ?? 0} travelers` : 'Solo trip'}</dd></div>
             <div className="flex items-center justify-between gap-4 py-3 text-sm"><dt className="text-ink/55">Dates</dt><dd className="text-right font-medium">{pendingChanges.start} – {pendingChanges.end}</dd></div>
+            {pendingChanges.cover?.startsWith('data:') && <div className="flex items-center justify-between gap-4 py-3 text-sm"><dt className="text-ink/55">Cover photo</dt><dd className="text-right font-medium">Will be uploaded</dd></div>}
           </dl>
           {saveError && <p role="alert" className="rounded-lg bg-clay/10 px-3 py-2 text-sm text-clay">{saveError}</p>}
           <div className="flex justify-end gap-2">
             <button type="button" className="btn btn-ghost" disabled={saving} onClick={() => { setPendingChanges(null); setSaveError('') }}>Back to editing</button>
-            <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void confirmSave()}>{saving ? 'Saving…' : 'Confirm changes'}</button>
+            <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void confirmSave()}>{saving ? 'Saving…' : trip ? 'Confirm changes' : 'Create trip'}</button>
           </div>
         </div>
       ) : (
@@ -174,9 +178,21 @@ export function TripForm({ trip, defaults, onSave, onClose }: { trip?: Trip; def
             <div className="space-y-2">
               <div className="flex flex-wrap gap-1.5">{THEMES.map(c => <button type="button" key={c} aria-label={`Theme ${c}`} onClick={() => setF({ ...f, color: c })} className={`h-7 w-7 rounded-full ring-offset-2 ring-offset-sand ${f.color === c ? 'ring-2 ring-ink' : ''}`} style={{ background: c }} />)}</div>
               <div className="flex gap-2 text-sm">
-                <label className="cursor-pointer font-semibold text-pine hover:underline">{f.cover ? 'Change cover photo' : 'Add cover photo'}<input type="file" accept="image/*" className="hidden" onChange={async e => { const file = e.target.files?.[0]; if (file) setF({ ...f, cover: await resizeImage(file, 1200) }) }} /></label>
+                <label className="cursor-pointer font-semibold text-pine hover:underline">{f.cover ? 'Change cover photo' : 'Add cover photo'}<input type="file" accept="image/*" className="hidden" onChange={async e => {
+                  const file = e.target.files?.[0]
+                  e.currentTarget.value = ''
+                  if (!file) return
+                  try {
+                    setCoverError('')
+                    const cover = await resizeImage(file, 1200)
+                    setF(current => ({ ...current, cover }))
+                  } catch (error) {
+                    setCoverError(error instanceof Error ? error.message : 'Could not prepare the cover photo.')
+                  }
+                }} /></label>
                 {f.cover && <button type="button" className="text-clay" onClick={() => setF({ ...f, cover: undefined })}>Remove</button>}
               </div>
+              {coverError && <p role="alert" className="text-xs text-clay">{coverError}</p>}
             </div>
           </div>
         </Section>

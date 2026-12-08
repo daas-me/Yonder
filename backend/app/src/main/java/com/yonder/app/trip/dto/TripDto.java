@@ -31,12 +31,13 @@ public record TripDto(
         @Valid List<@Valid ActivityDto> activities,
         Boolean groupTrip,
         @Valid List<@Valid TravelerDto> travelers,
-        Map<String, String> categoryShareModes) {
+        Map<String, String> categoryShareModes,
+        Long revision) {
     public TripDto(
             String id, String ownerId, String name, String destination, LocalDate start, LocalDate end,
             String description, BigDecimal budget, List<CheckDto> checklist, GeoDto geo, List<MemoryDto> memories,
             List<ExtraDto> extras, String color, String cover, String tagline, List<ActivityDto> activities) {
         this(id, ownerId, name, destination, start, end, description, budget, checklist, geo, memories, extras,
-                color, cover, tagline, activities, false, List.of(), Map.of());
+                color, cover, tagline, activities, false, List.of(), Map.of(), null);
     }
 }

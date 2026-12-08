@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { AccountPage, type AccountTab } from '../features/account'
 import { AuthPage } from '../features/auth'
 import { ImportModal } from '../features/import'
@@ -6,7 +7,7 @@ import { TripView } from '../features/itinerary'
 import { delPhotos, photoIds } from '../features/memories'
 import { NotificationBell } from '../features/notifications'
 import { TripForm, TripList } from '../features/trips'
-import { api, assetUrl, fetchCurrencyQuote, readShareToken, type CurrencyQuote } from '../services'
+import { api, ApiError, assetUrl, fetchCurrencyQuote, readShareToken, type CurrencyQuote, type TripPhotoAttachment } from '../services'
 import { Confirm, DEFAULT_PREFS, display, load, Logo, Notice, notificationsFor, prefsOf, type CurrencyCode, type Note, type Prefs, type ThemePref, type Trip, uid, type User } from '../shared'
 
 /* ---------------- App ---------------- */
@@ -76,6 +77,11 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null)
   const [trips, setTrips] = useState<Trip[]>([])
   const [view, setView] = useState<AppView>(initialView)
+  const sessionEpoch = useRef(0)
+  const tripListRequest = useRef(0)
+  const [tripLoad, setTripLoad] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [checkingSession, setCheckingSession] = useState(() =>
+    view.page !== 'login' && view.page !== 'register' && !readShareToken())
   const pendingProtectedView = useRef<AppView | null>(null)
   const navigate = (next: AppView) => {
     const path = viewPath(next)
@@ -218,83 +224,134 @@ export default function App() {
   const [side, setSide] = useState<'full' | 'rail' | 'hidden'>(() => load('yonder.sidebar', 'full'))
   useEffect(() => localStorage.setItem('yonder.sidebar', JSON.stringify(side)), [side])
 
+  const loadTrips = async () => {
+    const session = sessionEpoch.current
+    const request = ++tripListRequest.current
+    const isCurrent = () => session === sessionEpoch.current && request === tripListRequest.current
+    setTripLoad('loading')
+    try {
+      const fetched = await api.listTrips()
+      if (!isCurrent()) return
+      setTrips(current => {
+        // A trip can be created from the sidebar while the initial request is pending.
+        const localIds = new Set(current.map(trip => trip.id))
+        return [...fetched.filter(trip => !localIds.has(trip.id)), ...current]
+      })
+      setTripLoad('ready')
+    } catch {
+      if (isCurrent()) setTripLoad('failed')
+    }
+  }
+  const openSession = (account: User, destination: AppView) => {
+    setTrips([])
+    setUser({ ...account, avatarColor: load<string>(`yonder.avatarColor.${account.id}`, '#ec6a3c') })
+    pendingProtectedView.current = null
+    navigate(destination)
+    void loadTrips()
+  }
   useEffect(() => {
-    if (view.page === 'login' || view.page === 'register' || readShareToken()) return
+    if (!checkingSession) return
+    const session = sessionEpoch.current
     let active = true
     api.currentUser()
-      .then(async currentUser => ({ currentUser, trips: await api.listTrips() }))
-      .then(result => {
-        if (active) {
-          setUser({ ...result.currentUser, avatarColor: load<string>(`yonder.avatarColor.${result.currentUser.id}`, '#ec6a3c') })
-          setTrips(result.trips)
-          navigate(pendingProtectedView.current ?? { page: 'trips' })
-        }
+      .then(account => {
+        if (!active || session !== sessionEpoch.current) return
+        const destination: AppView = view.page === 'trip' || view.page === 'account' ? view : { page: 'trips' }
+        openSession(account, destination)
       })
       .catch(() => {
-        // Session restoration is best-effort; interactive auth reports API failures.
+        // Anonymous visitors can continue through interactive sign-in.
       })
+      .finally(() => { if (active && session === sessionEpoch.current) setCheckingSession(false) })
     return () => { active = false }
   }, [])
   useEffect(() => {
-    if (user || readShareToken() || view.page === 'landing' || view.page === 'login' || view.page === 'register') return
+    if (checkingSession || user || readShareToken() || view.page === 'landing' || view.page === 'login' || view.page === 'register') return
     pendingProtectedView.current = view
     history.replaceState(null, '', '/login')
     setView({ page: 'login' })
-  }, [user, view])
+  }, [checkingSession, user, view])
   const signIn = async (email: string, password: string) => {
+    const session = ++sessionEpoch.current
+    setCheckingSession(false)
     const signedInUser = await api.login(email, password)
-    const userTrips = await api.listTrips()
-    setUser({ ...signedInUser, avatarColor: load<string>(`yonder.avatarColor.${signedInUser.id}`, '#ec6a3c') })
-    setTrips(userTrips)
-    navigate({ page: 'trips' })
+    if (session === sessionEpoch.current) openSession(signedInUser, pendingProtectedView.current ?? { page: 'trips' })
   }
   const register = async (name: string, email: string, password: string) => {
     await api.register(name, email, password)
     await signIn(email, password)
   }
-  const saveQueues = useRef(new Map<string, Promise<boolean>>())
-  const persistTrip = (trip: Trip) => {
-    setTrips(currentTrips => currentTrips.map(current => current.id === trip.id ? trip : current))
-    const previous = saveQueues.current.get(trip.id) ?? Promise.resolve(true)
-    const pending = previous.catch(() => false).then(async () => {
-      try {
-        let toSave = trip
-        if (trip.cover?.startsWith('data:')) {
-          const blob = await (await fetch(trip.cover)).blob()
-          const { url } = await api.uploadTripCover(trip.id, blob)
-          toSave = { ...trip, cover: url }
-        }
-        const saved = await api.updateTrip(toSave)
-        setTrips(currentTrips => currentTrips.map(current => current.id === saved.id ? saved : current))
-        return true
-      } catch (error) {
-        setNotice(error instanceof Error ? `Could not save trip: ${error.message}` : 'Could not save trip')
-        try {
-          setTrips(await api.listTrips())
-        } catch (reloadError) {
-          setNotice(reloadError instanceof Error ? `Save failed and trips could not be reloaded: ${reloadError.message}` : 'Save failed and trips could not be reloaded')
-        }
-        return false
-      }
+  const tripsRef = useRef(trips)
+  tripsRef.current = trips
+  const saveQueues = useRef(new Map<string, { confirmed: Trip; tail: Promise<Trip> }>())
+  const persistTrip = async (trip: Trip, photo?: TripPhotoAttachment) => {
+    const epoch = sessionEpoch.current
+    const key = `${epoch}:${trip.id}`
+    const current = tripsRef.current.find(item => item.id === trip.id)
+    if (!current || trip.revision == null || trip.revision !== current.revision) {
+      setNotice('This trip has changed. Review the latest version and try your edit again.')
+      return false
+    }
+    const publish = (value: Trip) => flushSync(() => {
+      setTrips(items => items.map(item => item.id === value.id ? value : item))
     })
-    saveQueues.current.set(trip.id, pending)
-    return pending
+    const queue = saveQueues.current.get(key) ?? { confirmed: current, tail: Promise.resolve(current) }
+    const coverData = trip.cover?.startsWith('data:') ? trip.cover : undefined
+    const draft = coverData ? { ...trip, cover: `/api/trips/${trip.id}/photos/cover` } : trip
+    // Later snapshots depend on every preceding save succeeding. A rejected write
+    // cancels the dependent writes instead of replaying them over a newer trip.
+    const pending = queue.tail.then(async () => {
+      if (sessionEpoch.current !== epoch) throw new Error('Your session changed.')
+      const attachment = coverData ? { kind: 'cover' as const, file: await (await fetch(coverData)).blob() } : photo
+      const saved = await api.updateTrip(draft, attachment)
+      queue.confirmed = saved
+      return saved
+    })
+    queue.tail = pending
+    saveQueues.current.set(key, queue)
+    publish({ ...draft, revision: trip.revision + 1 })
+    try {
+      const saved = await pending
+      if (sessionEpoch.current !== epoch) return false
+      if (queue.tail === pending) publish(saved)
+      return true
+    } catch (error) {
+      if (sessionEpoch.current !== epoch || queue.tail !== pending) return false
+      let latest = queue.confirmed
+      let message = error instanceof Error ? error.message : 'Could not save trip.'
+      let deleted = false
+      try {
+        latest = await api.getTrip(trip.id)
+      } catch (reloadError) {
+        deleted = reloadError instanceof ApiError && reloadError.status === 404
+        if (!deleted) message += ' The latest version could not be loaded. Refresh before retrying.'
+      }
+      if (sessionEpoch.current === epoch && queue.tail === pending) {
+        if (deleted) flushSync(() => setTrips(items => items.filter(item => item.id !== trip.id)))
+        else publish(latest)
+        setNotice(message)
+      }
+      return false
+    } finally {
+      if (queue.tail === pending) saveQueues.current.delete(key)
+    }
   }
   const createTrip = async (trip: Trip) => {
-    const cover = trip.cover
-    const saved = await api.createTrip({ ...trip, cover: undefined })
-    if (cover?.startsWith('data:')) {
-      const blob = await (await fetch(cover)).blob()
-      const { url } = await api.uploadTripCover(saved.id, blob)
-      saved.cover = url
-    }
-    setTrips(currentTrips => [...currentTrips, saved])
+    const epoch = sessionEpoch.current
+    const coverData = trip.cover?.startsWith('data:') ? trip.cover : undefined
+    const attachment = coverData ? { kind: 'cover' as const, file: await (await fetch(coverData)).blob() } : undefined
+    const saved = await api.createTrip({ ...trip, revision: undefined, cover: coverData ? undefined : trip.cover }, attachment)
+    if (sessionEpoch.current !== epoch) throw new Error('Your session changed.')
+    setTrips(items => [...items.filter(item => item.id !== saved.id), saved])
     return saved
   }
   const signOut = async () => {
     try {
       await api.logout()
+      ++sessionEpoch.current
+      pendingProtectedView.current = null
       setUser(null); setTrips([]); setMenu(false); setConfirmSignOut(false)
+      navigate({ page: 'login' })
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not sign out')
     }
@@ -356,6 +413,9 @@ export default function App() {
       {noticeEl}
     </div>
   )
+  if (!user && checkingSession && (view.page === 'trip' || view.page === 'trips' || view.page === 'account')) {
+    return <main role="status" className="flex min-h-screen items-center justify-center text-sm text-ink/60">Opening Yonder…</main>
+  }
   if (!user) return <div className="relative"><div className="absolute right-4 top-4 z-10">{themeBtn}</div><AuthPage
     initialMode={view.page === 'landing' ? 'landing' : view.page === 'register' ? 'register' : 'login'}
     onModeChange={mode => navigate({ page: mode })}
@@ -412,11 +472,11 @@ export default function App() {
                     <span className="nav-upcoming-dot" aria-label="Upcoming trips" />
                   )}
                 </span>{side === 'full' && <span className="flex-1 text-left">{n.label}</span>}
-                {side === 'full' && n.key === 'trips' && <span className={`rounded-full px-2 py-0.5 text-[10px] tabular-nums ${n.active ? 'bg-pine/10' : 'bg-ink/5 text-ink/45'}`}>{mine.length}</span>}
+                {side === 'full' && n.key === 'trips' && tripLoad === 'ready' && <span className={`rounded-full px-2 py-0.5 text-[10px] tabular-nums ${n.active ? 'bg-pine/10' : 'bg-ink/5 text-ink/45'}`}>{mine.length}</span>}
               </button>
             ))}
           </nav>
-          {side === 'full' && (
+          {side === 'full' && tripLoad === 'ready' && (
             <div className="mx-3 mb-3 rounded-2xl border border-line bg-gradient-to-br from-pine/10 via-card to-clay/10 p-3.5">
               <div className="mb-3 flex items-center justify-between"><span className="mono text-[10px] font-medium uppercase tracking-wider text-ink/45">Your journeys</span><Icon d="M3 12h18m-7-7 7 7-7 7" className="h-4 w-4 text-pine" /></div>
               <div className="grid grid-cols-2 gap-3">
@@ -496,8 +556,15 @@ export default function App() {
         ))}
       </nav>
       <main className="mx-auto max-w-6xl px-4 pb-28 pt-8 sm:px-8 lg:pb-12 lg:pt-10">
-        {view.page === 'trips' && <TripList trips={mine} user={user} onOpen={id => navigate({ page: 'trip', id })} onNew={() => setNewTrip(true)} onImport={() => setImporting(true)} onCover={(id, p) => { const trip = mine.find(item => item.id === id); if (trip) { persistTrip({ ...trip, ...p }); setNotice('Cover updated') } }} />}
-        {view.page === 'trip' && (current ? (
+        {tripLoad === 'loading' && <p role="status" className="py-10 text-center text-sm text-ink/60">Loading your trips…</p>}
+        {tripLoad === 'failed' && (
+          <div className="space-y-3 py-10 text-center">
+            <p role="alert">Your trips couldn’t be loaded.</p>
+            <button className="btn btn-primary" onClick={() => void loadTrips()}>Retry loading trips</button>
+          </div>
+        )}
+        {tripLoad === 'ready' && view.page === 'trips' && <TripList trips={mine} user={user} onOpen={id => navigate({ page: 'trip', id })} onNew={() => setNewTrip(true)} onImport={() => setImporting(true)} onCover={(id, p) => { const trip = mine.find(item => item.id === id); if (trip) { persistTrip({ ...trip, ...p }); setNotice('Cover updated') } }} />}
+        {tripLoad === 'ready' && view.page === 'trip' && (current ? (
           <TripView trip={current} fresh={view.page === 'trip' && view.fresh} onBack={() => navigate({ page: 'trips' })} onUpdate={updateTrip} notify={setNotice} key={current.id}
             onDuplicate={t => {
               void createTrip({ ...t, id: uid(), ownerId: user.id })
@@ -512,7 +579,7 @@ export default function App() {
         ) : (
           <div className="py-20 text-center"><div className="text-sm text-clay">Error 404</div><h2 className="mt-1 font-display text-3xl">Trip not found</h2><button className="btn btn-primary mt-6" onClick={() => navigate({ page: 'trips' })}>Back to trips</button></div>
         ))}
-        {view.page === 'account' && <AccountPage user={user} trips={mine} prefs={prefs} theme={theme} notes={allNotes} initialTab={view.tab} onPrefs={savePrefs} onEnsureCurrency={ensureCurrencyRate}
+        {tripLoad === 'ready' && view.page === 'account' && <AccountPage user={user} trips={mine} prefs={prefs} theme={theme} notes={allNotes} initialTab={view.tab} onPrefs={savePrefs} onEnsureCurrency={ensureCurrencyRate}
           currencyRateDate={currencyQuote?.currency === prefs.currency ? currencyQuote.date : undefined} currencyError={currencyError} onTheme={setTheme}
           onSave={async profile => {
             const saved = await api.updateProfile(profile)
@@ -520,7 +587,8 @@ export default function App() {
           }}
           onPhotoUpload={async photo => {
             const saved = await api.uploadProfilePhoto(photo)
-            setUser(currentUser => currentUser ? { ...saved, avatarColor: currentUser.avatarColor } : saved)
+            const updated = { ...saved, photoUrl: saved.photoUrl ? `${saved.photoUrl}?v=${Date.now()}` : undefined }
+            setUser(currentUser => currentUser ? { ...updated, avatarColor: currentUser.avatarColor } : updated)
           }}
           onPhotoRemove={async () => { await api.deleteProfilePhoto(); setUser(current => current ? { ...current, photoUrl: undefined } : current) }}
           onPasswordChange={(current, next) => api.updatePassword(current, next)}
@@ -532,8 +600,10 @@ export default function App() {
           notify={setNotice}
           onDeleteAccount={async () => {
             await api.deleteAccount()
+            ++sessionEpoch.current
+            pendingProtectedView.current = null
             delPhotos(mine.flatMap(photoIds))
-            setTrips([]); setUser(null); navigate({ page: 'trips' })
+            setTrips([]); setUser(null); navigate({ page: 'login' })
           }} />}
       </main>
       {newTrip && <TripForm defaults={prefs} onClose={() => setNewTrip(false)} onSave={v => {

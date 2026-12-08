@@ -15,22 +15,35 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpMethod;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.context.WebApplicationContext;
+import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.yonder.app.auth.dto.RegisterRequest;
 import com.yonder.app.auth.repository.UserRepository;
 import com.yonder.app.auth.service.UserService;
 import com.yonder.app.trip.service.TripService;
+import com.jayway.jsonpath.DocumentContext;
+import com.jayway.jsonpath.JsonPath;
+import com.yonder.app.common.ConflictException;
+import com.yonder.app.trip.dto.TripDto;
 
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -49,6 +62,9 @@ class TripApiIntegrationTests {
 
     @Autowired
     private TripService tripService;
+
+    @Autowired
+    private TransactionTemplate transactions;
 
     @BeforeEach
     void setUp() {
@@ -143,6 +159,145 @@ class TripApiIntegrationTests {
                 .andExpect(status().isNoContent());
         mvc.perform(get("/api/trips/trip-test-1").with(user(EMAIL)))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void staleOrMissingRevisionCannotUndoChildEdits() throws Exception {
+        TripDto trip = tripService.createStarterTrip(EMAIL);
+        String path = "/api/trips/" + trip.id();
+        String initial = mvc.perform(get(path).with(user(EMAIL)))
+                .andExpect(jsonPath("$.revision").value(0)).andReturn().getResponse().getContentAsString();
+        String completedPackingItem = JsonPath.parse(initial).set("$.checklist[0].done", true).jsonString();
+        mvc.perform(put(path).with(user(EMAIL)).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content(completedPackingItem))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1));
+
+        String missingRevision = JsonPath.parse(initial).delete("$.revision").jsonString();
+        for (String stale : java.util.List.of(initial, missingRevision)) {
+            mvc.perform(put(path).with(user(EMAIL)).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(stale))
+                    .andExpect(status().isConflict());
+        }
+        mvc.perform(get("/api/trips").with(user(EMAIL)))
+                .andExpect(jsonPath("$[0].revision").value(1))
+                .andExpect(jsonPath("$[0].checklist[0].done").value(true));
+    }
+
+    @Test
+    void concurrentSavesOfOneRevisionOnlyAcceptOneWriter() throws Exception {
+        TripDto snapshot = tripService.createStarterTrip(EMAIL);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        Callable<Integer> save = () -> {
+            ready.countDown();
+            start.await(10, TimeUnit.SECONDS);
+            try {
+                tripService.update(EMAIL, snapshot.id(), snapshot);
+                return 1;
+            } catch (ConflictException expected) {
+                return 0;
+            }
+        };
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var first = workers.submit(save);
+            var second = workers.submit(save);
+            org.junit.jupiter.api.Assertions.assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            assertEquals(1, first.get(10, TimeUnit.SECONDS) + second.get(10, TimeUnit.SECONDS));
+        }
+        assertEquals(1L, tripService.get(EMAIL, snapshot.id()).revision());
+    }
+
+    @Test
+    void tripAndCoverAreCreatedTogether() throws Exception {
+        String trip = """
+                {"id":"new-trip","name":"Weekend","destination":"Baguio","start":"2026-11-20","end":"2026-11-21"}
+                """;
+        String path = "/api/trips";
+        String coverPath = path + "/new-trip/photos/cover";
+        mvc.perform(photoRequest(HttpMethod.POST, path, trip, "cover", null, new byte[] {1, 2, 3}))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(path + "/new-trip").with(user(EMAIL))).andExpect(status().isNotFound());
+
+        byte[] jpeg = {(byte) 0xff, (byte) 0xd8, (byte) 0xff, (byte) 0xd9};
+        mvc.perform(photoRequest(HttpMethod.POST, path, trip, "cover", null, jpeg))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.revision").value(0))
+                .andExpect(jsonPath("$.cover").value(coverPath));
+        mvc.perform(get(coverPath).with(user(EMAIL))).andExpect(content().bytes(jpeg));
+    }
+
+    @Test
+    void activityPhotoSurvivesOrdinaryEditsAndIsCleanedUpAfterExplicitRemoval() throws Exception {
+        TripDto trip = tripService.createStarterTrip(EMAIL);
+        String path = "/api/trips/" + trip.id();
+        String activity = trip.activities().getFirst().id();
+        String photoPath = path + "/photos/activities/" + activity;
+        byte[] jpeg = {(byte) 0xff, (byte) 0xd8, (byte) 0xff, (byte) 0xd9};
+        String initial = mvc.perform(get(path).with(user(EMAIL))).andReturn().getResponse().getContentAsString();
+        String attached = mvc.perform(photoRequest(HttpMethod.PUT, path, initial, "activity", activity, jpeg))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1))
+                .andExpect(jsonPath("$.activities[0].image").value(photoPath)).andReturn().getResponse().getContentAsString();
+        String ordinaryEdit = JsonPath.parse(attached).put("$.activities[0]", "actual", 100)
+                .put("$.activities[0]", "status", "ontime").jsonString();
+        String saved = mvc.perform(put(path).with(user(EMAIL)).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content(ordinaryEdit))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.activities[0].image").value(photoPath))
+                .andReturn().getResponse().getContentAsString();
+        mvc.perform(get(photoPath).with(user(EMAIL))).andExpect(content().bytes(jpeg));
+
+        String remove = JsonPath.parse(saved).delete("$.activities[0].image").jsonString();
+        mvc.perform(put(path).with(user(EMAIL)).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(remove))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.activities[0].image").doesNotExist());
+        mvc.perform(get(photoPath).with(user(EMAIL))).andExpect(status().isNotFound());
+        assertEquals(0L, storedPhotoCount());
+    }
+
+    @Test
+    void journalUploadSavesMetadataAndFileTogetherAndPreservesEarlierPhotosOnFailure() throws Exception {
+        TripDto trip = tripService.createStarterTrip(EMAIL);
+        String path = "/api/trips/" + trip.id();
+        String initial = mvc.perform(get(path).with(user(EMAIL))).andReturn().getResponse().getContentAsString();
+        DocumentContext draft = JsonPath.parse(initial);
+        draft.add("$.memories", java.util.Map.of("id", "memory-one", "kind", "photo", "text", ""));
+        byte[] jpeg = {(byte) 0xff, (byte) 0xd8, (byte) 0xff, (byte) 0xd9};
+        String saved = mvc.perform(photoRequest(HttpMethod.PUT, path, draft.jsonString(), "memory", "memory-one", jpeg))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1))
+                .andExpect(jsonPath("$.memories[0].photoUrl").value(path + "/photos/memories/memory-one"))
+                .andReturn().getResponse().getContentAsString();
+
+        DocumentContext newEntry = JsonPath.parse(saved).add("$.memories",
+                java.util.Map.of("id", "memory-two", "kind", "photo", "text", ""));
+        mvc.perform(photoRequest(HttpMethod.PUT, path, newEntry.jsonString(), "memory", "memory-two", new byte[] {1, 2, 3}))
+                .andExpect(status().isBadRequest());
+        mvc.perform(photoRequest(HttpMethod.PUT, path, initial, "cover", null, jpeg)).andExpect(status().isConflict());
+        mvc.perform(get(path).with(user(EMAIL))).andExpect(jsonPath("$.revision").value(1))
+                .andExpect(jsonPath("$.memories.length()").value(1));
+        mvc.perform(get(path + "/photos/memories/memory-one").with(user(EMAIL))).andExpect(content().bytes(jpeg));
+
+        TripDto current = tripService.get(EMAIL, trip.id());
+        transactions.executeWithoutResult(transaction -> {
+            tripService.updateWithPhoto(EMAIL, trip.id(), current, "memory", "memory-one",
+                    new MockMultipartFile("file", "updated.jpg", "image/jpeg", new byte[] {(byte) 0xff, (byte) 0xd8, (byte) 0xff, 1}));
+            transaction.setRollbackOnly();
+        });
+        assertEquals(1L, storedPhotoCount());
+        mvc.perform(get(path + "/photos/memories/memory-one").with(user(EMAIL))).andExpect(content().bytes(jpeg));
+    }
+
+    private MockMultipartHttpServletRequestBuilder photoRequest(HttpMethod method, String path, String trip,
+            String kind, String itemId, byte[] bytes) {
+        var request = org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .multipart(method, path)
+                .file(new MockMultipartFile("file", "photo.jpg", "image/jpeg", bytes))
+                .file(new MockMultipartFile("trip", "trip.json", "application/json", trip.getBytes(StandardCharsets.UTF_8)));
+        request.param("kind", kind).with(user(EMAIL)).with(csrf());
+        if (itemId != null) request.param("itemId", itemId);
+        return request;
+    }
+
+    private long storedPhotoCount() throws IOException {
+        try (var files = Files.list(Path.of("target/test-photos"))) {
+            return files.count();
+        }
     }
 
     @Test
@@ -350,6 +505,7 @@ class TripApiIntegrationTests {
 
         mvc.perform(get("/api/trips/trip-photo-test").with(user(EMAIL)))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.revision").value(2))
                 .andExpect(jsonPath("$.cover").value("/api/trips/trip-photo-test/photos/cover"))
                 .andExpect(jsonPath("$.memories[0].photoUrl").value(
                         "/api/trips/trip-photo-test/photos/memories/memory-photo-test"));

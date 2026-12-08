@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { assetUrl, type Weather } from '../../services'
 import { type Activity, catOf, CATS, fmt, fmtTemp, fmtTime, php, type Trip } from '../../shared'
 import { MapSnap } from '../map'
@@ -5,13 +6,13 @@ import { downloadMemories } from '../memories'
 import { WeatherIcon } from '../weather'
 
 type Props = {
-  trip: Trip; days: { date: string; acts: Activity[] }[]; weather: Record<string, Weather>; readOnly?: boolean; memCount: number
+  trip: Trip; days: { date: string; acts: Activity[] }[]; weather: Record<string, Weather>; readOnly?: boolean; memCount: number; photoVersions: Record<string, number>
   onOpenJournal: (id: 'trip' | string) => void; onAttach: (a: Activity, f?: File) => void; onLocate: (a: Activity) => Promise<boolean>
   onPatch: (id: string, p: Partial<Activity>) => void; notify: (m: string) => void
 }
 
 /* Corkboard view: pinned postcards per day; clicking a card opens its memories journal */
-export default function Tripboard({ trip, days, weather, readOnly, memCount, onOpenJournal, onAttach, onLocate, onPatch, notify }: Props) {
+export default function Tripboard({ trip, days, weather, readOnly, memCount, photoVersions, onOpenJournal, onAttach, onLocate, onPatch, notify }: Props) {
   return (
             <div className="cork rounded-3xl p-5 sm:p-8">
               <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -41,7 +42,7 @@ export default function Tripboard({ trip, days, weather, readOnly, memCount, onO
                           <div key={a.id} role="button" tabIndex={0} onClick={() => onOpenJournal(a.id)} onKeyDown={e => e.key === 'Enter' && onOpenJournal(a.id)} className="group relative cursor-pointer bg-[#fffdf6] p-3 pb-4 text-[#2b2b2b] shadow-[0_10px_25px_rgba(0,0,0,.35)] transition hover:z-10 hover:rotate-0 hover:scale-[1.03]" style={{ transform: `rotate(${[-2.5, 1.5, -1, 2, -1.8][(i + j) % 5]}deg)` }}>
                             <Pin color={CATS[catOf(a)].color} />
                             {!!a.memories?.length && <Stamp n={a.memories.length} />}
-                            {a.image ? <img src={assetUrl(a.image)} alt={a.title} className="h-40 w-full object-cover" />
+                            {a.image ? <ActivityPhoto key={`${a.image}:${photoVersions[a.id] ?? 0}`} activity={a} image={a.image} version={photoVersions[a.id] ?? 0} />
                               : a.lat != null ? <MapSnap lat={a.lat} lon={a.lon!} />
                               : <div className="flex h-40 items-center justify-center bg-[repeating-linear-gradient(45deg,#f1ece0_0_10px,#ebe4d4_10px_20px)] font-hand text-xl text-black/40">{readOnly ? a.location : 'add a photo or map'}</div>}
                             {a.image && a.lat != null && <div className="absolute right-5 top-36 w-20 rotate-6 border-2 border-white shadow-md"><MapSnap lat={a.lat} lon={a.lon!} zoom={14} height={60} /></div>}
@@ -53,7 +54,7 @@ export default function Tripboard({ trip, days, weather, readOnly, memCount, onO
                             {a.notes && <div className="mt-1 font-hand text-lg leading-tight text-[#2f6f9f]">{a.notes}</div>}
                             {!readOnly && (
                               <div onClick={e => e.stopPropagation()} className="no-print mt-3 flex flex-wrap gap-1 border-t border-dashed border-black/15 pt-2 text-xs">
-                                <label className="cursor-pointer rounded px-2 py-1 font-semibold text-[#17675b] hover:bg-black/5">{a.image ? 'Change photo' : 'Attach photo'}<input type="file" accept="image/*" className="hidden" onChange={e => onAttach(a, e.target.files?.[0])} /></label>
+                                <label className="cursor-pointer rounded px-2 py-1 font-semibold text-[#17675b] hover:bg-black/5">{a.image ? 'Change photo' : 'Attach photo'}<input type="file" accept="image/*" className="hidden" onChange={e => { onAttach(a, e.target.files?.[0]); e.currentTarget.value = '' }} /></label>
                                 {a.lat == null && <button className="rounded px-2 py-1 font-semibold text-[#17675b] hover:bg-black/5" onClick={async () => notify((await onLocate(a)) ? 'Map snapshot added' : 'Location not found')}>Map snapshot</button>}
                                 {a.image && <button className="rounded px-2 py-1 text-[#ec6a3c] hover:bg-black/5" onClick={() => onPatch(a.id, { image: undefined })}>Remove photo</button>}
                                 {a.lat != null && <button className="rounded px-2 py-1 text-[#ec6a3c] hover:bg-black/5" onClick={() => onPatch(a.id, { lat: undefined, lon: undefined })}>Remove map</button>}
@@ -68,6 +69,19 @@ export default function Tripboard({ trip, days, weather, readOnly, memCount, onO
               </div>
             </div>
   )
+}
+
+function ActivityPhoto({ activity, image, version }: { activity: Activity; image: string; version: number }) {
+  const [failed, setFailed] = useState(false)
+  if (!failed) {
+    const url = assetUrl(image)
+    const src = version ? `${url}${url.includes('?') ? '&' : '?'}v=${version}` : url
+    return <img src={src} alt={activity.title} className="h-40 w-full object-cover" onError={() => setFailed(true)} />
+  }
+  if (activity.lat != null && activity.lon != null) {
+    return <MapSnap lat={activity.lat} lon={activity.lon} />
+  }
+  return <div className="flex h-40 items-center justify-center bg-[repeating-linear-gradient(45deg,#f1ece0_0_10px,#ebe4d4_10px_20px)] font-hand text-xl text-black/40">Photo unavailable</div>
 }
 
 function Stamp({ n }: { n: number }) {

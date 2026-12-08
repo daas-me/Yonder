@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -38,10 +39,20 @@ public class TripController {
         return trips.list(authentication.getName());
     }
 
-    @PostMapping
+    @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     TripDto create(Authentication authentication, @Valid @RequestBody TripDto request) {
         return trips.create(authentication.getName(), request);
+    }
+
+    @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    TripDto createWithCover(Authentication authentication, @Valid @RequestPart("trip") TripDto request,
+            @RequestPart("file") MultipartFile file, @RequestParam("kind") String kind) {
+        if (!"cover".equals(kind)) {
+            throw new IllegalArgumentException("A new trip can include a cover photo");
+        }
+        return trips.createWithCover(authentication.getName(), request, file);
     }
 
     @GetMapping("/{id}")
@@ -49,9 +60,16 @@ public class TripController {
         return trips.get(authentication.getName(), id);
     }
 
-    @PutMapping("/{id}")
+    @PutMapping(value = "/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
     TripDto update(Authentication authentication, @PathVariable String id, @Valid @RequestBody TripDto request) {
         return trips.update(authentication.getName(), id, request);
+    }
+
+    @PutMapping(value = "/{id}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    TripDto updateWithPhoto(Authentication authentication, @PathVariable String id,
+            @Valid @RequestPart("trip") TripDto request, @RequestPart("file") MultipartFile file,
+            @RequestParam("kind") String kind, @RequestParam(value = "itemId", required = false) String itemId) {
+        return trips.updateWithPhoto(authentication.getName(), id, request, kind, itemId, file);
     }
 
     @DeleteMapping("/{id}")

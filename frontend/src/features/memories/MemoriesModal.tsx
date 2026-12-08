@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { api, assetUrl } from '../../services'
+import { assetUrl } from '../../services'
 import { Confirm, type Memory, PlusIcon, uid, useModalScrollLock } from '../../shared'
 import { compress, delPhotos, getPhoto } from './storage'
+import { type ChangeJournal, uploadJournalPhotos } from './uploadPhotos'
 
 function usePhoto(id: string, photoUrl?: string) {
   const [url, setUrl] = useState<string>()
@@ -20,62 +21,52 @@ function Photo({ id, photoUrl, className, onClick }: { id: string; photoUrl?: st
 }
 
 type Props = {
-  tripId: string; title: string; subtitle: string; cover?: ReactNode; memories: Memory[]; readOnly?: boolean
-  onChange: (m: Memory[]) => void | Promise<void>; onDownload: () => Promise<void>; onClose: () => void; notify: (m: string) => void
+  title: string; subtitle: string; cover?: ReactNode; memories: Memory[]; readOnly?: boolean
+  onChange: ChangeJournal; onDownload: () => Promise<void>; onClose: () => void; notify: (m: string) => void
 }
 
-export default function MemoriesModal({ tripId, title, subtitle, cover, memories, readOnly, onChange, onDownload, onClose, notify }: Props) {
+export default function MemoriesModal({ title, subtitle, cover, memories, readOnly, onChange, onDownload, onClose, notify }: Props) {
   useModalScrollLock()
   const [text, setText] = useState('')
   const [busy, setBusy] = useState('')
+  const [uploadResult, setUploadResult] = useState('')
+  const [pendingPhotoFiles, setPendingPhotoFiles] = useState<File[]>([])
+  const [savingEntry, setSavingEntry] = useState(false)
   const [view, setView] = useState<string | null>(null)
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
   const [confirmDel, setConfirmDel] = useState<Memory | null>(null)
   const photos = memories.filter(m => m.kind === 'photo')
   const sorted = [...memories].sort((a, b) => b.at.localeCompare(a.at))
 
-  const addPhotos = async (files: FileList | null) => {
-    if (!files?.length) return
-    setBusy(`Saving ${files.length} photo${files.length > 1 ? 's' : ''}…`)
-    const add: { memory: Memory; blob: Blob }[] = []
-    for (const f of Array.from(files)) {
-      if (!f.type.startsWith('image/')) continue
-      try {
-        const id = uid() + uid()
-        add.push({ memory: { id, kind: 'photo', text: '', at: new Date().toISOString() }, blob: await compress(f) })
-      } catch {
-        notify(`Could not process ${f.name}`)
-      }
-    }
-    if (!add.length) { setBusy(''); notify('No readable images'); return }
+  const requestPhotoUpload = (files: FileList | null) => {
+    if (!files?.length || busy) return
+    setPendingPhotoFiles(Array.from(files))
+    setUploadResult('')
+  }
+  const addPhotos = async () => {
+    const selected = pendingPhotoFiles
+    if (!selected.length || busy) return
+    setPendingPhotoFiles([])
+    setBusy(`Saving ${selected.length} photo${selected.length > 1 ? 's' : ''}…`)
     try {
-      await onChange([...memories, ...add.map(item => item.memory)])
-      const uploaded: Memory[] = []
-      for (const item of add) {
-        try {
-          const result = await api.uploadMemoryPhoto(tripId, item.memory.id, item.blob)
-          uploaded.push({ ...item.memory, photoUrl: result.url })
-        } catch (error) {
-          notify(error instanceof Error ? `Could not upload a photo: ${error.message}` : 'Could not upload a photo')
-          uploaded.push(item.memory)
-        }
-      }
-      await onChange([...memories, ...uploaded])
-      notify(`${uploaded.length} photo${uploaded.length > 1 ? 's' : ''} added`)
-    } catch (error) {
-      notify(error instanceof Error ? `Could not save photos: ${error.message}` : 'Could not save photos')
+      setUploadResult(await uploadJournalPhotos(selected, compress, onChange))
     } finally {
       setBusy('')
     }
   }
-  const addNote = () => {
-    if (!text.trim()) return
-    onChange([...memories, { id: uid(), kind: 'note', text: text.trim().slice(0, 5000), at: new Date().toISOString() }]); setText('')
+  const addNote = async () => {
+    if (!text.trim() || savingEntry) return
+    setSavingEntry(true)
+    const note: Memory = { id: uid(), kind: 'note', text: text.trim().slice(0, 5000), at: new Date().toISOString() }
+    try {
+      if (await onChange(current => [...current, note])) setText(current => current === text ? '' : current)
+    } finally {
+      setSavingEntry(false)
+    }
   }
   const remove = async (m: Memory) => {
     try {
-      if (m.kind === 'photo' && m.photoUrl?.includes('/photos/memories/')) await api.deleteMemoryPhoto(tripId, m.id)
-      await onChange(memories.filter(x => x.id !== m.id))
+      if (!await onChange(current => current.filter(x => x.id !== m.id))) return
       if (m.kind === 'photo') await delPhotos([m.id])
       if (view === m.id) setView(null)
       notify('Memory removed')
@@ -83,12 +74,13 @@ export default function MemoriesModal({ tripId, title, subtitle, cover, memories
       notify(error instanceof Error ? `Could not remove memory: ${error.message}` : 'Could not remove memory')
     }
   }
-  const saveEdit = () => {
+  const saveEdit = async () => {
     if (!editing?.text.trim()) return
-    onChange(memories.map(m => (m.id === editing.id ? { ...m, text: editing.text.trim().slice(0, 5000), edited: new Date().toISOString() } : m)))
-    setEditing(null); notify('Entry updated')
+    const saved = await onChange(current => current.map(m => m.id === editing.id
+      ? { ...m, text: editing.text.trim().slice(0, 5000), edited: new Date().toISOString() } : m))
+    if (saved) { setEditing(null); notify('Entry updated') }
   }
-  const caption = (id: string, t: string) => onChange(memories.map(m => (m.id === id ? { ...m, text: t.slice(0, 300) } : m)))
+  const caption = (id: string, t: string) => onChange(current => current.map(m => (m.id === id ? { ...m, text: t.slice(0, 300) } : m)))
   const viewIdx = photos.findIndex(p => p.id === view)
 
   return (
@@ -120,10 +112,11 @@ export default function MemoriesModal({ tripId, title, subtitle, cover, memories
                   onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) addNote() }} />
                 <div className="flex items-center justify-between gap-2">
                   <label className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-sm font-semibold text-[#17675b] hover:bg-black/5">
-                    {busy || <><PlusIcon />Add photos</>}<input type="file" accept="image/*" multiple className="hidden" onChange={e => { addPhotos(e.target.files); e.target.value = '' }} />
+                    {busy || <><PlusIcon />Add photos</>}<input type="file" accept="image/*" multiple disabled={!!busy} className="hidden" onChange={e => { requestPhotoUpload(e.target.files); e.target.value = '' }} />
                   </label>
-                  <button className="rounded-lg bg-[#17675b] px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-40" disabled={!text.trim()} onClick={addNote}>Save entry</button>
+                  <button className="rounded-lg bg-[#17675b] px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-40" disabled={!text.trim() || savingEntry} onClick={addNote}>Save entry</button>
                 </div>
+                {uploadResult && <p role="status" className="mt-2 break-words text-sm">{uploadResult}</p>}
               </div>
             )}
             {photos.length > 0 && (
@@ -168,6 +161,14 @@ export default function MemoriesModal({ tripId, title, subtitle, cover, memories
         </div>
       </div>
 
+      {pendingPhotoFiles.length > 0 && <Confirm
+        title="Upload journal photos?"
+        text={`Upload ${pendingPhotoFiles.length} photo${pendingPhotoFiles.length === 1 ? '' : 's'} to this journal?`}
+        confirmLabel="Upload photos"
+        confirmClassName="btn btn-primary"
+        onNo={() => setPendingPhotoFiles([])}
+        onYes={() => { void addPhotos() }}
+      />}
       {confirmDel && <Confirm
         title="Are you sure?"
         text={`This memory will be permanently deleted${confirmDel.kind === 'photo' && !confirmDel.photoUrl ? ' from this browser' : ''}. This can't be undone.`}

@@ -22,6 +22,8 @@ import jakarta.persistence.Table;
 public class TripEntity {
     @Id
     private String id;
+    @Column(nullable = false)
+    private long revision;
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "user_id", nullable = false)
     private UserEntity user;
@@ -64,6 +66,8 @@ public class TripEntity {
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
+    public long getRevision() { return revision; }
+    public void advanceRevision() { revision++; }
     public UserEntity getUser() { return user; }
     public void setUser(UserEntity user) { this.user = user; }
     public String getName() { return name; }
