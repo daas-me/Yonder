@@ -10,7 +10,7 @@ import { CoverPicker, DuplicateForm, TripForm } from '../trips'
 import { WeatherIcon } from '../weather'
 import { ActivityForm } from './ActivityForm'
 
-type Props = { trip: Trip; fresh?: boolean; readOnly?: boolean; onBack: () => void; onUpdate: (t: Trip, attachment?: TripPhotoAttachment) => void | boolean | Promise<void | boolean>; onDelete: () => void; onDuplicate: (t: Trip) => void; notify: (m: string) => void }
+type Props = { trip: Trip; fresh?: boolean; readOnly?: boolean; onBack: () => void; onUpdate: (t: Trip, attachment?: TripPhotoAttachment) => void | boolean | Promise<void | boolean>; onDelete: () => void; onDuplicate: (t: Trip) => void; notify: (m: string, kind?: 'toast' | 'major') => void }
 
 type TripViewMode = 'timeline' | 'board' | 'map' | 'discover'
 
@@ -26,7 +26,6 @@ function initialTripViewMode(tripId: string, fresh?: boolean, readOnly?: boolean
 
 export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDelete, onDuplicate, notify }: Props) {
   const [editTrip, setEditTrip] = useState(false)
-  const [tripUpdated, setTripUpdated] = useState<Trip | null>(null)
   const [actForm, setActForm] = useState<{ act?: Activity; init?: Partial<Activity> } | null>(null)
   const [confirm, setConfirm] = useState<null | { kind: 'trip' } | { kind: 'act'; id: string }>(null)
   const [mode, setMode] = useState<TripViewMode>(() => initialTripViewMode(trip.id, fresh, readOnly))
@@ -41,7 +40,6 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
   const [budgetOpen, setBudgetOpen] = useState(false)
   const [coverOpen, setCoverOpen] = useState(false)
   const [coverPhotoVersion, setCoverPhotoVersion] = useState(0)
-  const [pendingCoverSave, setPendingCoverSave] = useState<Pick<Trip, 'cover' | 'color'> | null>(null)
   const [pendingActivityPhoto, setPendingActivityPhoto] = useState<{ activityId: string; title: string; file: File } | null>(null)
   const [journal, setJournal] = useState<null | 'trip' | string>(null)
   const tripRef = useRef(trip)
@@ -123,7 +121,7 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
       const image = `/api/trips/${trip.id}/photos/activities/${a.id}`
       if (await patchAct(a.id, { image }, { kind: 'activity', itemId: a.id, file }) !== false) {
         setActivityPhotoVersions(current => ({ ...current, [a.id]: (current[a.id] ?? 0) + 1 }))
-        notify('Photo attached')
+        notify('Photo attached', 'major')
       }
     } catch (error) {
       notify(error instanceof Error ? `Could not attach photo: ${error.message}` : 'Could not attach photo')
@@ -147,10 +145,10 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
     try {
       const previousCover = tripRef.current.cover
       if (await onUpdate({ ...tripRef.current, ...cover }) === false) return
-      if (cover.cover !== previousCover) setCoverPhotoVersion(version => version + 1)
-      setPendingCoverSave(null)
+      const photoChanged = cover.cover !== previousCover
+      if (photoChanged) setCoverPhotoVersion(version => version + 1)
       setCoverOpen(false)
-      notify('Cover updated')
+      notify(photoChanged ? 'Trip cover photo updated' : 'Cover updated', photoChanged ? 'major' : 'toast')
     } catch (error) {
       notify(error instanceof Error ? `Could not save cover: ${error.message}` : 'Could not save cover')
     }
@@ -446,19 +444,9 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
         const saved = await onUpdate(updatedTrip)
         if (saved === false) return false
         setEditTrip(false)
-        setTripUpdated(updatedTrip)
+        notify(`"${updatedTrip.name}" updated`)
         return true
       }} />}
-      {tripUpdated && <Modal title="Trip updated" onClose={() => setTripUpdated(null)} animated>
-        <div className="text-center">
-          <span className="trip-confirm-check mx-auto grid h-14 w-14 place-items-center rounded-full bg-pine/10 text-pine" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="trip-confirm-checkmark h-7 w-7"><path d="m5 12 4 4L19 6" /></svg>
-          </span>
-          <p className="trip-confirm-title mt-4 font-display text-xl font-semibold">{tripUpdated.name}</p>
-          <p className="trip-confirm-description mt-1 text-sm text-ink/60">{tripUpdated.groupTrip ? `Group trip · ${tripUpdated.travelers?.length ?? 0} travelers` : 'Solo trip'} changes are saved.</p>
-          <button type="button" className="trip-confirm-button btn btn-primary mt-6 min-w-28" onClick={() => setTripUpdated(null)}>Done</button>
-        </div>
-      </Modal>}
       {actForm && <ActivityForm trip={trip} act={actForm.act} initial={actForm.init} onClose={() => setActForm(null)} onSave={a => {
         const prev = actForm.act
         const moved = prev && prev.location !== a.location
@@ -525,18 +513,7 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
         onNo={() => setPendingActivityPhoto(null)}
         onYes={() => { void confirmActivityPhoto() }}
       />}
-      {pendingCoverSave && <Confirm
-        title="Save trip cover photo?"
-        text="Confirm to save this trip cover change. The photo will be uploaded to your trip."
-        confirmLabel="Save cover"
-        confirmClassName="btn btn-primary"
-        onNo={() => setPendingCoverSave(null)}
-        onYes={() => { void saveCover(pendingCoverSave) }}
-      />}
-      {coverOpen && <CoverPicker trip={trip} onClose={() => setCoverOpen(false)} onSave={p => {
-        if (p.cover !== tripRef.current.cover) setPendingCoverSave(p)
-        else void saveCover(p)
-      }} />}
+      {coverOpen && <CoverPicker trip={trip} onClose={() => setCoverOpen(false)} onSave={p => saveCover(p)} />}
       {budgetOpen && <BudgetModal trip={trip} readOnly={readOnly} onUpdate={onUpdate} onClose={() => setBudgetOpen(false)} />}
       {dup && <DuplicateForm trip={trip} onClose={() => setDup(false)} onSave={t => { setDup(false); onDuplicate(t) }} />}
     </div>

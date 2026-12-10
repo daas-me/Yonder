@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
 import { assetUrl } from '../../services'
-import { defaultTripCover, daysBetween, fmt, php, phpCompact, PlusIcon, Tag, total, totalActual, type Trip, type User } from '../../shared'
+import { Confirm, defaultTripCover, daysBetween, fmt, php, phpCompact, PlusIcon, Tag, total, totalActual, type Trip, type User } from '../../shared'
 import CoverPicker from './CoverPicker'
+import { TripForm } from './TripForm'
 
 /* Short city name for ticket labels, e.g. "Baguio City, Benguet" -> "Baguio City" */
 export const city = (place: string) => (place || '').split(',')[0].trim() || 'Home'
@@ -16,11 +17,26 @@ function Flap({ value }: { value: string }) {
   return <span className="flex gap-1">{value.split('').map((c, i) => <span key={i} className="flap inline-flex h-12 w-9 items-center justify-center text-2xl font-medium sm:h-14 sm:w-10 sm:text-3xl">{c}</span>)}</span>
 }
 
-export default function TripList({ trips, user, onOpen, onNew, onImport, onCover }: { trips: Trip[]; user: User; onOpen: (id: string) => void; onNew: () => void; onImport: () => void; onCover: (id: string, p: Pick<Trip, 'cover' | 'color'>) => void }) {
+export default function TripList({ trips, user, onOpen, onNew, onImport, onCover, onEditTrip, onDeleteTrip }: {
+  trips: Trip[]
+  user: User
+  onOpen: (id: string) => void
+  onNew: () => void
+  onImport: () => void
+  onCover: (id: string, p: Pick<Trip, 'cover' | 'color'>) => void | boolean | Promise<void | boolean>
+  onEditTrip: (trip: Trip) => void | boolean | Promise<void | boolean>
+  onDeleteTrip: (trip: Trip) => void | boolean | Promise<void | boolean>
+}) {
   const today = new Date().toISOString().slice(0, 10)
   const upcoming = trips.filter(t => t.end >= today).length
   const budget = trips.reduce((s, t) => s + total(t), 0)
   const [coverFor, setCoverFor] = useState<Trip | null>(null)
+  const [actionsFor, setActionsFor] = useState<string | null>(null)
+  const [editFor, setEditFor] = useState<Trip | null>(null)
+  const [deleteFor, setDeleteFor] = useState<Trip | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const pressTimer = useRef<number | null>(null)
+  const longPressedTrip = useRef<string | null>(null)
   const [q, setQ] = useState('')
   const [tab, setTab] = useState<'all' | 'upcoming' | 'past'>('all')
   const [view, setViewRaw] = useState<'list' | 'grid'>(() => (localStorage.getItem('yonder.view') === 'grid' ? 'grid' : 'list'))
@@ -29,6 +45,92 @@ export default function TripList({ trips, user, onOpen, onNew, onImport, onCover
   const next = [...trips].filter(t => t.start >= today).sort((a, b) => a.start.localeCompare(b.start))[0]
   const from = city(user.homeCity || 'Home')
   const status = (t: Trip) => (t.end < today ? ['Arrived', 'bg-ink/8 text-ink/60'] : t.start <= today ? ['In progress', 'bg-clay/12 text-clay'] : daysBetween(today, t.start) - 1 <= 7 ? ['This week', 'bg-[#e8f3d6] text-[#4a6a1f] dark:bg-[#2c3a1c] dark:text-[#b9d98a]'] : ['Upcoming', 'bg-pine/10 text-pine'])
+  const cancelPress = () => {
+    if (pressTimer.current !== null) window.clearTimeout(pressTimer.current)
+    pressTimer.current = null
+  }
+  const startLongPress = (tripId: string) => {
+    cancelPress()
+    longPressedTrip.current = null
+    pressTimer.current = window.setTimeout(() => {
+      longPressedTrip.current = tripId
+      setActionsFor(tripId)
+      pressTimer.current = null
+    }, 550)
+  }
+  const openTrip = (tripId: string) => {
+    if (longPressedTrip.current === tripId) {
+      longPressedTrip.current = null
+      return
+    }
+    if (actionsFor === tripId) {
+      setActionsFor(null)
+      return
+    }
+    setActionsFor(null)
+    onOpen(tripId)
+  }
+  const cardEvents = (tripId: string) => ({
+    onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
+      if (event.button === 0) startLongPress(tripId)
+    },
+    onPointerUp: cancelPress,
+    onPointerLeave: cancelPress,
+    onPointerCancel: cancelPress,
+    onContextMenu: (event: MouseEvent<HTMLDivElement>) => {
+      event.preventDefault()
+      setActionsFor(tripId)
+    },
+  })
+  const openTripActions = (event: MouseEvent<HTMLButtonElement>, tripId: string) => {
+    event.stopPropagation()
+    cancelPress()
+    longPressedTrip.current = null
+    setActionsFor(tripId)
+  }
+  const actionTrigger = (trip: Trip) => (
+    <button
+      type="button"
+      title="Edit or delete trip"
+      aria-label={`More actions for ${trip.name}`}
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => openTripActions(event, trip.id)}
+      className="absolute left-3 top-11 z-10 grid h-8 w-8 place-items-center rounded-full bg-black/45 text-white opacity-80 shadow-sm backdrop-blur transition hover:bg-black/65 hover:opacity-100 focus:opacity-100"
+    >
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>
+    </button>
+  )
+  const actionsMenu = (trip: Trip) => actionsFor === trip.id && (
+    <div
+      role="group"
+      aria-label={`Actions for ${trip.name}`}
+      className="absolute left-3 top-20 z-20 flex gap-1 rounded-xl border border-line2 bg-card p-1.5 shadow-lg backdrop-blur-md"
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => event.stopPropagation()}
+    >
+      <button type="button" className="rounded-lg px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-pine/10 hover:text-pine" onClick={() => { setActionsFor(null); setEditFor(trip) }}>Edit</button>
+      <button type="button" className="rounded-lg px-3 py-1.5 text-xs font-semibold text-clay transition hover:bg-clay/10" onClick={() => { setActionsFor(null); setDeleteFor(trip) }}>Delete</button>
+    </div>
+  )
+  const deleteSelectedTrip = async () => {
+    if (!deleteFor || deleteBusy) return
+    setDeleteBusy(true)
+    try {
+      if (await onDeleteTrip(deleteFor) !== false) setDeleteFor(null)
+    } finally {
+      setDeleteBusy(false)
+    }
+  }
+  const tripCardKeyDown = (event: KeyboardEvent<HTMLDivElement>, tripId: string) => {
+    if (event.target !== event.currentTarget) return
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      openTrip(tripId)
+    } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+      event.preventDefault()
+      setActionsFor(tripId)
+    }
+  }
 
   return (
     <div>
@@ -118,7 +220,7 @@ export default function TripList({ trips, user, onOpen, onNew, onImport, onCover
             const tripDays = daysBetween(t.start, t.end)
             const tripNights = Math.max(0, tripDays - 1)
             if (view === 'grid') return (
-              <div key={t.id} role="button" tabIndex={0} onClick={() => onOpen(t.id)} onKeyDown={e => e.key === 'Enter' && onOpen(t.id)}
+              <div key={t.id} role="button" tabIndex={0} aria-label={`Open ${t.name}. Long press for trip actions.`} {...cardEvents(t.id)} onClick={() => openTrip(t.id)} onKeyDown={event => tripCardKeyDown(event, t.id)}
                 className="soft group relative flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-line bg-card text-left transition hover:border-line2">
                 <div className="relative h-36 shrink-0" style={{ backgroundColor: color }}>
                   <img src={assetUrl(t.cover ?? defaultTripCover(t.color ?? color, t.destination))} alt="" className="absolute inset-0 h-full w-full object-cover" />
@@ -126,6 +228,7 @@ export default function TripList({ trips, user, onOpen, onNew, onImport, onCover
                   <span className="absolute left-3 top-3 rounded-full bg-white/90 px-2.5 py-0.5 text-[11px] font-medium text-[#1c1c1e]"><span aria-hidden="true">{tripDays}d · {tripNights}n</span><span className="sr-only">{tripDays} {tripDays === 1 ? 'day' : 'days'}, {tripNights} {tripNights === 1 ? 'night' : 'nights'}</span></span>
                   <span className={`absolute right-3 top-3 rounded-full px-2.5 py-0.5 text-[11px] font-medium backdrop-blur ${stCls} bg-white/90`}>{st}</span>
                   <div className="absolute bottom-3 left-3 right-3 text-white"><h3 className="truncate text-base font-semibold">{t.name}</h3>{t.tagline && <p className="truncate text-xs opacity-85">{t.tagline}</p>}</div>
+                  {actionTrigger(t)}
                 </div>
                 <div className="flex flex-1 flex-col p-4">
                   <div className="flex items-center gap-3">
@@ -140,11 +243,12 @@ export default function TripList({ trips, user, onOpen, onNew, onImport, onCover
                   </div>
                   <div className="barcode mt-4 h-5 w-full" aria-hidden />
                 </div>
-                <button onClick={e => { e.stopPropagation(); setCoverFor(t) }} className="absolute right-3 top-11 rounded-full bg-black/45 px-2.5 py-0.5 text-[11px] text-white opacity-0 backdrop-blur transition group-hover:opacity-100 focus:opacity-100">{t.cover ? 'Change cover' : 'Add cover'}</button>
+                <button onPointerDown={event => event.stopPropagation()} onClick={e => { e.stopPropagation(); setCoverFor(t) }} className="absolute right-3 top-11 rounded-full bg-black/45 px-2.5 py-0.5 text-[11px] text-white opacity-0 backdrop-blur transition group-hover:opacity-100 focus:opacity-100">{t.cover ? 'Change cover' : 'Add cover'}</button>
+                {actionsMenu(t)}
               </div>
             )
             return (
-              <div key={t.id} role="button" tabIndex={0} onClick={() => onOpen(t.id)} onKeyDown={e => e.key === 'Enter' && onOpen(t.id)}
+              <div key={t.id} role="button" tabIndex={0} aria-label={`Open ${t.name}. Long press for trip actions.`} {...cardEvents(t.id)} onClick={() => openTrip(t.id)} onKeyDown={event => tripCardKeyDown(event, t.id)}
                 className="soft group relative flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-line bg-card text-left transition hover:border-line2 sm:flex-row">
                 {/* Cover stub */}
                 <div className="relative h-32 shrink-0 sm:h-auto sm:w-48" style={{ backgroundColor: color }}>
@@ -152,7 +256,8 @@ export default function TripList({ trips, user, onOpen, onNew, onImport, onCover
                   <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
                   <span className="absolute left-3 top-3 rounded-full bg-white/90 px-2.5 py-0.5 text-[11px] font-medium text-[#1c1c1e]"><span aria-hidden="true">{tripDays}d · {tripNights}n</span><span className="sr-only">{tripDays} {tripDays === 1 ? 'day' : 'days'}, {tripNights} {tripNights === 1 ? 'night' : 'nights'}</span></span>
                   {t.tagline && <span className="absolute bottom-3 left-3 right-3 line-clamp-2 text-sm font-semibold leading-snug text-white">{t.tagline}</span>}
-                  <button onClick={e => { e.stopPropagation(); setCoverFor(t) }} className="absolute right-3 top-3 rounded-full bg-black/45 px-2.5 py-0.5 text-[11px] text-white opacity-0 backdrop-blur transition group-hover:opacity-100 focus:opacity-100">{t.cover ? 'Change cover' : 'Add cover'}</button>
+                  {actionTrigger(t)}
+                  <button onPointerDown={event => event.stopPropagation()} onClick={e => { e.stopPropagation(); setCoverFor(t) }} className="absolute right-3 top-3 rounded-full bg-black/45 px-2.5 py-0.5 text-[11px] text-white opacity-0 backdrop-blur transition group-hover:opacity-100 focus:opacity-100">{t.cover ? 'Change cover' : 'Add cover'}</button>
                 </div>
 
                 {/* Main ticket */}
@@ -163,7 +268,7 @@ export default function TripList({ trips, user, onOpen, onNew, onImport, onCover
                   </div>
                   <div className="mt-3 flex items-center gap-4">
                     <div className="min-w-0"><Tag className="text-ink/45">From</Tag><div className="truncate font-display text-xl leading-tight">{from}</div></div>
-                    <div className="relative h-px min-w-12 flex-1 bg-[repeating-linear-gradient(90deg,var(--color-line2)_0_6px,transparent_6px_10px)]"><svg width="22" height="22" viewBox="0 0 24 24" className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 bg-card px-0.5 text-clay transition group-hover:translate-x-4" fill="currentColor"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 00-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z" transform="rotate(90 12 12)" /></svg></div>
+                    <div className="relative h-px min-w-12 flex-1 bg-[repeating-linear-gradient(90deg,var(--color-line2)_0_6px,transparent_6px_10px)]"><svg width="22" height="22" viewBox="0 0 24 24" className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-clay transition group-hover:translate-x-4" fill="currentColor"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 00-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z" transform="rotate(90 12 12)" /></svg></div>
                     <div className="min-w-0 text-right"><Tag className="text-ink/45">To</Tag><div className="truncate font-display text-xl leading-tight text-pine">{city(t.destination)}</div></div>
                   </div>
                   <h3 className="mt-3 truncate text-base font-semibold">{t.name}</h3>
@@ -186,12 +291,29 @@ export default function TripList({ trips, user, onOpen, onNew, onImport, onCover
                   </div>
                   <div className="barcode h-8 w-24 sm:w-full" aria-hidden />
                 </div>
+                {actionsMenu(t)}
               </div>
             )
           })}
         </div>
       )}
-      {coverFor && <CoverPicker trip={coverFor} onClose={() => setCoverFor(null)} onSave={p => { onCover(coverFor.id, p); setCoverFor(null) }} />}
+      {coverFor && <CoverPicker trip={coverFor} onClose={() => setCoverFor(null)} onSave={async p => {
+        if (await onCover(coverFor.id, p) !== false) setCoverFor(null)
+      }} />}
+      {editFor && <TripForm trip={editFor} onClose={() => setEditFor(null)} onSave={async values => {
+        const saved = await onEditTrip({ ...editFor, ...values })
+        if (saved === false) return false
+        setEditFor(null)
+        return true
+      }} />}
+      {deleteFor && <Confirm
+        title={`Delete "${deleteFor.name}"?`}
+        text={`This trip and all ${deleteFor.activities.length} activities will be permanently deleted.`}
+        confirmLabel={deleteBusy ? 'Deleting…' : 'Delete trip'}
+        confirmClassName="btn bg-clay text-white hover:opacity-90"
+        onNo={() => { if (!deleteBusy) setDeleteFor(null) }}
+        onYes={() => { void deleteSelectedTrip() }}
+      />}
     </div>
   )
 }

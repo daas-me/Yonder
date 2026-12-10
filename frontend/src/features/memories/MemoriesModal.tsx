@@ -22,7 +22,7 @@ function Photo({ id, photoUrl, className, onClick }: { id: string; photoUrl?: st
 
 type Props = {
   title: string; subtitle: string; cover?: ReactNode; memories: Memory[]; readOnly?: boolean
-  onChange: ChangeJournal; onDownload: () => Promise<void>; onClose: () => void; notify: (m: string) => void
+  onChange: ChangeJournal; onDownload: () => Promise<void>; onClose: () => void; notify: (m: string, kind?: 'toast' | 'major') => void
 }
 
 export default function MemoriesModal({ title, subtitle, cover, memories, readOnly, onChange, onDownload, onClose, notify }: Props) {
@@ -49,7 +49,10 @@ export default function MemoriesModal({ title, subtitle, cover, memories, readOn
     setPendingPhotoFiles([])
     setBusy(`Saving ${selected.length} photo${selected.length > 1 ? 's' : ''}…`)
     try {
-      setUploadResult(await uploadJournalPhotos(selected, compress, onChange))
+      const result = await uploadJournalPhotos(selected, compress, onChange)
+      const allSaved = result === `${selected.length} photo${selected.length === 1 ? '' : 's'} added`
+      if (allSaved) notify(result, 'major')
+      else setUploadResult(result)
     } finally {
       setBusy('')
     }
