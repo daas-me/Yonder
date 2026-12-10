@@ -268,11 +268,11 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
             {!readOnly && <button className="btn bg-white/15 px-3 text-white hover:bg-clay" onClick={() => setConfirm({ kind: 'trip' })}>Delete</button>}
           </div>
         </div>
-        <div className="mt-8 grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-white/20 bg-white/10 sm:grid-cols-4 print:bg-transparent">
-          <div className="bg-white/10 p-3 backdrop-blur-md"><div className="text-xs opacity-70">Days</div><div className="font-display text-2xl">{days.length}</div></div>
-          <div className="bg-white/10 p-3 backdrop-blur-md"><div className="text-xs opacity-70">Activities</div><div className="font-display text-2xl">{trip.activities.length}</div></div>
-          <div className="bg-white/10 p-3 backdrop-blur-md"><div className="text-xs opacity-70">Budget{trip.budget ? ` · limit ${php(trip.budget)}` : ''}</div><div className="font-display text-2xl">{php(sum)}</div></div>
-          <div className="bg-white/10 p-3 backdrop-blur-md"><div className="text-xs opacity-70">Actual spending</div><div className="font-display text-2xl">{logged.length || (trip.extras ?? []).some(e => e.actual != null) ? php(spent) : '—'}</div></div>
+        <div className="mt-8 grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-2xl border border-white/20 bg-white/10 backdrop-blur-md sm:grid-cols-4 print:bg-transparent print:backdrop-blur-none">
+          <div className="min-w-0 bg-white/10 px-5 py-3"><div className="truncate text-xs opacity-70">Days</div><div className="truncate font-display text-2xl">{days.length}</div></div>
+          <div className="min-w-0 bg-white/10 px-5 py-3"><div className="truncate text-xs opacity-70">Activities</div><div className="truncate font-display text-2xl">{trip.activities.length}</div></div>
+          <div className="min-w-0 bg-white/10 px-5 py-3"><div className="truncate text-xs opacity-70">Budget{trip.budget ? ` · limit ${php(trip.budget)}` : ''}</div><div className="truncate font-display text-2xl">{php(sum)}</div></div>
+          <div className="min-w-0 bg-white/10 px-5 py-3"><div className="truncate text-xs opacity-70">Actual spending</div><div className="truncate font-display text-2xl">{logged.length || (trip.extras ?? []).some(e => e.actual != null) ? php(spent) : '—'}</div></div>
         </div>
         </div>
       </div>
