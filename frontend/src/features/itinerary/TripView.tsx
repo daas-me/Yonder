@@ -410,7 +410,7 @@ export default function TripView({ trip, fresh, readOnly, onBack, onUpdate, onDe
           )}
         </div>
 
-        <aside className="h-fit space-y-6 lg:sticky lg:top-24 print:mt-8">
+        <aside className="h-fit space-y-6 print:mt-8 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto lg:overscroll-contain">
           <div className="rounded-2xl bg-card p-6 ring-1 ring-line break-inside-avoid">
             <h3 className="font-display text-xl font-semibold">Budget</h3>
             <div className="mt-4"><BudgetOverview trip={trip} /></div>
