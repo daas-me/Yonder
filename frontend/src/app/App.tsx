@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { AccountPage, type AccountTab } from '../features/account'
 import { AuthPage } from '../features/auth'
@@ -8,7 +8,7 @@ import { delPhotos, photoIds } from '../features/memories'
 import { NotificationBell } from '../features/notifications'
 import { TripForm, TripList } from '../features/trips'
 import { api, ApiError, assetUrl, fetchCurrencyQuote, readShareToken, type CurrencyQuote, type TripPhotoAttachment } from '../services'
-import { Confirm, DEFAULT_PREFS, display, load, Logo, Notice, notificationsFor, prefsOf, type CurrencyCode, type Note, type Prefs, type ThemePref, type Trip, uid, type User } from '../shared'
+import { Confirm, DEFAULT_PREFS, display, load, Logo, Notice, notificationsFor, prefsOf, Toast, type CurrencyCode, type Note, type Prefs, type ThemePref, type Trip, uid, type User } from '../shared'
 
 /* ---------------- App ---------------- */
 type AppView = { page: 'landing' | 'trips' | 'login' | 'register' } | { page: 'trip'; id: string; fresh?: boolean } | { page: 'account'; tab?: AccountTab } | { page: 'password-reset'; token: string }
@@ -226,7 +226,12 @@ export default function App() {
     window.addEventListener('hashchange', loadShared)
     return () => { active = false; window.removeEventListener('hashchange', loadShared) }
   }, [])
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState<{ id: number; text: string; kind: 'toast' | 'major' } | null>(null)
+  const noticeId = useRef(0)
+  const notify = useCallback((text: string, kind: 'toast' | 'major' = 'toast') => {
+    setNotice({ id: ++noticeId.current, text, kind })
+  }, [])
+  const dismissNotice = useCallback(() => setNotice(null), [])
   const [menu, setMenu] = useState(false)
   const [confirmSignOut, setConfirmSignOut] = useState(false)
   const [side, setSide] = useState<'full' | 'rail' | 'hidden'>(() => load('yonder.sidebar', 'full'))
@@ -297,7 +302,7 @@ export default function App() {
     const key = `${epoch}:${trip.id}`
     const current = tripsRef.current.find(item => item.id === trip.id)
     if (!current || trip.revision == null || trip.revision !== current.revision) {
-      setNotice('This trip has changed. Review the latest version and try your edit again.')
+      notify('This trip has changed. Review the latest version and try your edit again.')
       return false
     }
     const publish = (value: Trip) => flushSync(() => {
@@ -337,7 +342,7 @@ export default function App() {
       if (sessionEpoch.current === epoch && queue.tail === pending) {
         if (deleted) flushSync(() => setTrips(items => items.filter(item => item.id !== trip.id)))
         else publish(latest)
-        setNotice(message)
+        notify(message)
       }
       return false
     } finally {
@@ -361,7 +366,7 @@ export default function App() {
       setUser(null); setTrips([]); setMenu(false); setConfirmSignOut(false)
       navigate({ page: 'login' })
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not sign out')
+      notify(error instanceof Error ? error.message : 'Could not sign out')
     }
   }
   const themeBtn = (
@@ -377,7 +382,9 @@ export default function App() {
     onDismissAll={() => dismissNotes(notes.map((note: Note) => note.id))}
     onSettings={() => navigate({ page: 'account', tab: 'notifications' })}
   />
-  const noticeEl = notice && <Notice text={notice} onClose={() => setNotice('')} />
+  const noticeEl = notice && (notice.kind === 'major'
+    ? <Notice key={notice.id} text={notice.text} onClose={dismissNotice} />
+    : <Toast key={notice.id} text={notice.text} onClose={dismissNotice} />)
   const exitShare = () => {
     history.replaceState(null, '', '/home')
     setShared(null)
@@ -410,14 +417,14 @@ export default function App() {
                 activities: shared.activities.map(activity => ({ ...activity, id: uid(), image: undefined, memories: undefined })),
               }
               void createTrip(copy)
-                .then(t => { exitShare(); navigate({ page: 'trip', id: t.id }); setNotice('Saved to your trips') })
-                .catch(error => setNotice(error instanceof Error ? error.message : 'Could not save trip'))
+                .then(t => { exitShare(); navigate({ page: 'trip', id: t.id }); notify('Saved to your trips', 'major') })
+                .catch(error => notify(error instanceof Error ? error.message : 'Could not save trip'))
             }}>Save to my trips</button>}
             <button className="btn btn-primary" onClick={exitShare}>{user ? 'Back to Yonder' : 'Plan your own'}</button>
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-6xl px-5 py-10"><TripView trip={shared} readOnly onBack={exitShare} onUpdate={() => {}} onDelete={() => {}} onDuplicate={() => {}} notify={setNotice} /></main>
+      <main className="mx-auto max-w-6xl px-5 py-10"><TripView trip={shared} readOnly onBack={exitShare} onUpdate={() => {}} onDelete={() => {}} onDuplicate={() => {}} notify={notify} /></main>
       {noticeEl}
     </div>
   )
@@ -429,7 +436,7 @@ export default function App() {
     resetToken={view.page === 'password-reset' ? view.token : undefined}
     onModeChange={mode => navigate({ page: mode })}
     onPasswordResetComplete={() => {
-      setNotice('Password updated. Sign in with your new password.')
+      notify('Password updated. Sign in with your new password.', 'major')
       navigate({ page: 'login' })
     }}
     onLogin={signIn}
@@ -576,18 +583,35 @@ export default function App() {
             <button className="btn btn-primary" onClick={() => void loadTrips()}>Retry loading trips</button>
           </div>
         )}
-        {tripLoad === 'ready' && view.page === 'trips' && <TripList trips={mine} user={user} onOpen={id => navigate({ page: 'trip', id })} onNew={() => setNewTrip(true)} onImport={() => setImporting(true)} onCover={(id, p) => { const trip = mine.find(item => item.id === id); if (trip) { persistTrip({ ...trip, ...p }); setNotice('Cover updated') } }} />}
+        {tripLoad === 'ready' && view.page === 'trips' && <TripList trips={mine} user={user} onOpen={id => navigate({ page: 'trip', id })} onNew={() => setNewTrip(true)} onImport={() => setImporting(true)} onCover={async (id, p) => {
+          const trip = mine.find(item => item.id === id)
+          if (!trip) return false
+          const saved = await persistTrip({ ...trip, ...p })
+          if (saved !== false) notify(p.cover !== trip.cover ? 'Trip cover photo updated' : 'Cover updated', p.cover !== trip.cover ? 'major' : 'toast')
+          return saved
+        }} onEditTrip={persistTrip} onDeleteTrip={async trip => {
+          try {
+            await api.deleteTrip(trip.id)
+            delPhotos(photoIds(trip))
+            setTrips(items => items.filter(item => item.id !== trip.id))
+            notify('Trip deleted', 'major')
+            return true
+          } catch (error) {
+            notify(error instanceof Error ? error.message : 'Could not delete trip')
+            return false
+          }
+        }} />}
         {tripLoad === 'ready' && view.page === 'trip' && (current ? (
-          <TripView trip={current} fresh={view.page === 'trip' && view.fresh} onBack={() => navigate({ page: 'trips' })} onUpdate={updateTrip} notify={setNotice} key={current.id}
+          <TripView trip={current} fresh={view.page === 'trip' && view.fresh} onBack={() => navigate({ page: 'trips' })} onUpdate={updateTrip} notify={notify} key={current.id}
             onDuplicate={t => {
               void createTrip({ ...t, id: uid(), ownerId: user.id })
-                .then(c => { navigate({ page: 'trip', id: c.id }); setNotice('Template copied') })
-                .catch(error => setNotice(error instanceof Error ? error.message : 'Could not copy trip'))
+                .then(c => { navigate({ page: 'trip', id: c.id }); notify('Template copied', 'major') })
+                .catch(error => notify(error instanceof Error ? error.message : 'Could not copy trip'))
             }}
             onDelete={() => {
               void api.deleteTrip(current.id).then(() => {
-                delPhotos(photoIds(current)); setTrips(ts => ts.filter(t => t.id !== current.id)); navigate({ page: 'trips' }); setNotice('Trip deleted')
-              }).catch(error => setNotice(error instanceof Error ? error.message : 'Could not delete trip'))
+                delPhotos(photoIds(current)); setTrips(ts => ts.filter(t => t.id !== current.id)); navigate({ page: 'trips' }); notify('Trip deleted', 'major')
+              }).catch(error => notify(error instanceof Error ? error.message : 'Could not delete trip'))
             }} />
         ) : (
           <div className="py-20 text-center"><div className="text-sm text-clay">Error 404</div><h2 className="mt-1 font-display text-3xl">Trip not found</h2><button className="btn btn-primary mt-6" onClick={() => navigate({ page: 'trips' })}>Back to trips</button></div>
@@ -610,7 +634,7 @@ export default function App() {
             setUser(current => current ? { ...current, avatarColor: color } : current)
           }}
           onSignOut={() => setConfirmSignOut(true)}
-          notify={setNotice}
+          notify={notify}
           onDeleteAccount={async () => {
             await api.deleteAccount()
             ++sessionEpoch.current
@@ -621,13 +645,13 @@ export default function App() {
       </main>
       {newTrip && <TripForm defaults={prefs} onClose={() => setNewTrip(false)} onSave={v => {
         const t: Trip = { ...v, id: uid(), ownerId: user.id, activities: [], checklist: packingList() }
-        void createTrip(t).then(saved => { setNewTrip(false); navigate({ page: 'trip', id: saved.id, fresh: true }); setNotice('Trip created') })
-          .catch(error => setNotice(error instanceof Error ? error.message : 'Could not create trip'))
+        void createTrip(t).then(saved => { setNewTrip(false); navigate({ page: 'trip', id: saved.id, fresh: true }); notify('Trip created', 'major') })
+          .catch(error => notify(error instanceof Error ? error.message : 'Could not create trip'))
       }} />}
       {importing && <ImportModal onClose={() => setImporting(false)} onCreate={v => {
         const t: Trip = { ...v, id: uid(), ownerId: user.id, checklist: v.checklist?.length ? v.checklist : packingList() }
-        void createTrip(t).then(saved => { setImporting(false); navigate({ page: 'trip', id: saved.id, fresh: true }); setNotice('Itinerary imported') })
-          .catch(error => setNotice(error instanceof Error ? error.message : 'Could not import itinerary'))
+        void createTrip(t).then(saved => { setImporting(false); navigate({ page: 'trip', id: saved.id, fresh: true }); notify('Itinerary imported', 'major') })
+          .catch(error => notify(error instanceof Error ? error.message : 'Could not import itinerary'))
       }} />}
       {confirmSignOut && <Confirm
         title="Sign out of Yonder?"

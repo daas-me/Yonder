@@ -39,7 +39,7 @@ type Props = {
   onTheme: (theme: ThemePref) => void
   onSignOut: () => void
   onDeleteAccount: () => Promise<void>
-  notify: (message: string) => void
+  notify: (message: string, kind?: 'toast' | 'major') => void
 }
 
 export default function AccountPage({ user, trips, prefs, theme, initialTab = 'profile', onSave, onPhotoUpload, onPhotoRemove, onPasswordChange, onAvatarColor, onPrefs, onEnsureCurrency, currencyRateDate, currencyError, onTheme, onSignOut, onDeleteAccount, notify }: Props) {
@@ -54,7 +54,6 @@ export default function AccountPage({ user, trips, prefs, theme, initialTab = 'p
   const [review, setReview] = useState<'profile' | 'photo' | 'settings' | 'password' | null>(null)
   const [reviewError, setReviewError] = useState('')
   const [saving, setSaving] = useState(false)
-  const [savedMessage, setSavedMessage] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleteError, setDeleteError] = useState('')
   const [sectionMenuOpen, setSectionMenuOpen] = useState(false)
@@ -115,7 +114,7 @@ export default function AccountPage({ user, trips, prefs, theme, initialTab = 'p
       await onPasswordChange(password.current, password.next)
       setPassword({ current: '', next: '', confirm: '' })
       setReview(null)
-      setSavedMessage('Your password has been updated.')
+      notify('Your password has been updated.', 'major')
     } catch (error) {
       setErrors(error instanceof ApiError ? { current: error.message } : { current: 'Could not update your password.' })
       setReviewError(error instanceof Error ? error.message : 'Could not update your password.')
@@ -186,7 +185,7 @@ export default function AccountPage({ user, trips, prefs, theme, initialTab = 'p
         if (prefsDraft.currency !== prefs.currency) onPrefs({ currency: prefsDraft.currency })
         setProfile(nextProfile)
         setReview(null)
-        setSavedMessage(profileDetailsChanged ? 'Your profile details have been saved.' : 'Your currency preference has been saved.')
+        notify(profileDetailsChanged ? 'Your profile details have been saved.' : 'Your currency preference has been saved.')
       } else if (review === 'photo') {
         if (pendingPhoto !== undefined) {
           if (pendingPhoto) await onPhotoUpload(await (await fetch(pendingPhoto)).blob())
@@ -196,7 +195,7 @@ export default function AccountPage({ user, trips, prefs, theme, initialTab = 'p
         if (avatarColorChanged && avatarColorDraft) onAvatarColor(avatarColorDraft)
         setAvatarColorDraft(null)
         setReview(null)
-        setSavedMessage('Your profile photo changes have been saved.')
+        notify(profilePhotoChanged ? 'Your profile photo has been updated.' : 'Your profile appearance has been updated.', profilePhotoChanged ? 'major' : 'toast')
       } else if (review === 'settings') {
         if (prefsDraft.currency !== prefs.currency) await onEnsureCurrency(prefsDraft.currency)
         if (prefsDraft.notify.browser && !prefs.notify.browser) {
@@ -207,7 +206,7 @@ export default function AccountPage({ user, trips, prefs, theme, initialTab = 'p
         onPrefs(prefsDraft)
         onTheme(themeDraft)
         setReview(null)
-        setSavedMessage('Your account settings have been saved.')
+        notify('Your account settings have been saved.')
       } else if (review === 'password') {
         await updatePassword()
       }
@@ -397,18 +396,6 @@ export default function AccountPage({ user, trips, prefs, theme, initialTab = 'p
               <button type="button" className="btn btn-ghost" disabled={saving} onClick={closeReview}>Back to editing</button>
               <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void reviewChanges()}>{saving ? 'Saving…' : review === 'password' ? 'Confirm password change' : 'Confirm changes'}</button>
             </div>
-          </div>
-        </Modal>
-      )}
-      {savedMessage && (
-        <Modal title="Changes saved" onClose={() => setSavedMessage('')} animated>
-          <div className="text-center">
-            <span className="trip-confirm-check mx-auto grid h-14 w-14 place-items-center rounded-full bg-pine/10 text-pine" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="trip-confirm-checkmark h-7 w-7"><path d="m5 12 4 4L19 6" /></svg>
-            </span>
-            <p className="trip-confirm-title mt-4 font-display text-xl font-semibold">All set</p>
-            <p className="trip-confirm-description mt-1 text-sm text-ink/60">{savedMessage}</p>
-            <button type="button" className="trip-confirm-button btn btn-primary mt-6 min-w-28" onClick={() => setSavedMessage('')}>Done</button>
           </div>
         </Modal>
       )}
